@@ -15,7 +15,7 @@ test('secrets are removed before diagnostics and exports',()=>{
  assert.equal(analyze(raw).findings[0].id,'port');
 });
 test('all supported rule families have executable fixtures',()=>{
- const samples=['npm error ERESOLVE','npm ci requires lock sync','Missing script: test','Cannot find module x','ModuleNotFoundError: No module named x','ImportError: cannot import name x','error TS1234: x','EADDRINUSE','ENOSPC','OOMKilled','EACCES','Cannot connect to the Docker daemon','exec format error','password authentication failed','relation "foo" does not exist','ECONNREFUSED 5432','ENOTFOUND','CERT_HAS_EXPIRED','CONFLICT (content)','FAIL test'];
+ const samples=['npm error ERESOLVE','npm ci requires lock sync','Missing script: test','Cannot find module x','ModuleNotFoundError: No module named x','ImportError: cannot import name x','error TS1234: x','EADDRINUSE','ENOSPC','OOMKilled','EACCES','Cannot connect to the Docker daemon','exec format error','ERROR [builder 4/6] RUN npm ci','password authentication failed','relation "foo" does not exist','ECONNREFUSED 5432','ENOTFOUND','CERT_HAS_EXPIRED','CONFLICT (content)','FAIL test'];
  assert.equal(samples.length,rules.length);samples.forEach((s,i)=>assert.ok(analyze(s).findings.some(f=>f.id===rules[i].id),rules[i].id));
 });
 test('unknown logs are not claimed healthy and oversized logs fail',()=>{
@@ -108,4 +108,28 @@ test('local analysis does not call network APIs',async t=>{
   t.mock.method(globalThis,'fetch',deny);
   t.mock.method((await import('node:net')).Socket.prototype,'connect',deny);
   assert.deepEqual(compare(analyze('ENOSPC'),analyze('ENOSPC')).added,[]);
+});
+test('Docker build / BuildKit failures isolate stage and exit code diagnostics without leaking commands',()=>{
+  const fixture=readFileSync(resolve('test/fixtures/docker-build.log'),'utf8');
+  const fixtureReport=analyze(fixture);
+  const buildFinding=fixtureReport.findings.find(f=>f.id==='docker-build');
+  assert.ok(buildFinding);
+  assert.equal(buildFinding.category,'containers');
+  assert.match(buildFinding.title,/exit 127/i);
+  assert.match(buildFinding.cause,/missing|PATH/i);
+  assert.ok(buildFinding.steps.some(s=>s.includes('docker build --progress=plain')));
+
+  const exit1=analyze('ERROR [builder 3/5] RUN make build\nexecutor failed running [/bin/sh -c make build]: exit code: 1');
+  const f1=exit1.findings.find(f=>f.id==='docker-build');
+  assert.ok(f1);
+  assert.equal(f1.occurrences,2);
+  assert.match(f1.title,/exited with code 1/i);
+
+  const exit137=analyze('ERROR [builder 4/5] RUN npm run build\nAPI_TOKEN=secret-sentinel\nprocess "/bin/sh -c npm run build" did not complete successfully: exit code: 137');
+  const f137=exit137.findings.find(f=>f.id==='docker-build');
+  assert.ok(f137);
+  assert.match(f137.title,/exit 137/i);
+  assert.ok(exit137.findings.some(f=>f.id==='memory'));
+  assert.ok(!JSON.stringify(exit137).includes('secret-sentinel'));
+  assert.ok(!markdown(exit137).includes('secret-sentinel'));
 });
