@@ -15,7 +15,7 @@ jobs:
     steps:
       - checkout
       # 1. Capture your build or test output as `ci.log`, for example:
-      #    npm test 2>&1 | tee ci.log
+      #    npm test >ci.log 2>&1
       # The copy below keeps this example runnable as-is, fully offline:
       - run:
           name: Capture log
@@ -26,7 +26,7 @@ jobs:
       - run:
           name: Analyze log with DevRescue
           when: always
-          command: node bin/devrescue.js analyze ci.log --markdown | tee devrescue-report.md
+          command: node bin/devrescue.js analyze ci.log --markdown > devrescue-report.md
       - when:
           condition: always
           steps:

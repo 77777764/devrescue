@@ -10,20 +10,21 @@ image: node:22
 
 devrescue:
   # Diagnostic sidecar: findings alone do not block the pipeline.
-  # Remove `allow_failure` (or add `--fail-on-findings` to the analyze
-  # command) if recognized findings should fail this job instead.
+  # To block the pipeline on findings, set allow_failure to false AND
+  # add --fail-on-findings to the analyze command.
   allow_failure: true
   script:
-    # 1. Capture your build or test output as `ci.log`, for example:
-    #    npm test 2>&1 | tee ci.log || true
-    #    (`|| true` keeps this job going so the analysis below still runs.
-    #    In a multi-job pipeline, capture `ci.log` in your test job and
-    #    pass it to this job as an artifact instead.)
+    # To diagnose a real test, replace the copy with these two lines:
+    # - test_status=0
+    # - npm test >ci.log 2>&1 || test_status=$?
+    # After analysis, add a final script entry to restore the test status:
+    # - exit "${test_status:-0}"
+    # Keep the raw log in this job; archive only the derived report.
     # The copy below keeps this example runnable as-is, fully offline:
     - cp examples/build.log ci.log
     # 2. Analyze the captured log. Only sanitized Markdown is written out;
     #    the raw log is not uploaded as an artifact.
-    - node bin/devrescue.js analyze ci.log --markdown | tee devrescue-report.md
+    - node bin/devrescue.js analyze ci.log --markdown > devrescue-report.md
   artifacts:
     when: always
     paths:
