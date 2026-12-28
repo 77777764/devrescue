@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0
+
 - Group and compare omitted paths privately using the original logs. Distinct files at the same line remain separate.
 - Add opt-in `--json-version 2` previews to `doctor` and `fix` with an append delta and the hash of the original file. Existing commands keep their snapshot format. Applying a preview verifies the exact allowed edit and original bytes.
 
