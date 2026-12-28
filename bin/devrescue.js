@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import {parseArgs} from 'node:util';
 import {readText, appendSummary} from '../src/files.js';
 import {analyze,compare,markdown,MAX_BYTES} from '../src/engine.js';
 const args=process.argv.slice(2), command=args.shift();
@@ -28,7 +29,7 @@ async function input(file) {
 try {
   if(command==='--version') console.log('0.1.0');
   else if(!command||['--help','help','-h'].includes(command)) {
-    console.log(`DevRescue 0.1.0 — local troubleshooting, no paid API\n\nUsage:\n  devrescue analyze <log|-> [--json|--markdown] [--fail-on-findings]\n  devrescue compare <before.log> <after.log>\n  devrescue doctor [directory] [--json]\n  devrescue fix [directory] [--apply ignore-env]\n\nUTF-8 text only. 2 MiB, 60,000 lines, 16,384 UTF-16 units per line, 200 findings. Exit 0 success, 1 threshold, 2 invalid input or operation.\nCompare reads original logs. Omitted paths are matched privately.\nDoctor and fix preview append v1 patches. delta contains only the addition.\nOnly fix --apply ignore-env writes the change after validating the current file. No log-derived commands are executed.\nRedaction is best effort. Review reports before sharing.`);
+    console.log(`DevRescue 0.1.0 — local troubleshooting, no paid API\n\nUsage:\n  devrescue analyze <log|-> [--json|--markdown] [--fail-on-findings]\n  devrescue compare <before.log> <after.log>\n  devrescue doctor [directory] [--json] [--json-version 1|2]\n  devrescue fix [directory] [--json-version 1|2 | --apply ignore-env]\n\nUTF-8 text only. 2 MiB, 60,000 lines, 16,384 UTF-16 units per line, 200 findings. Exit 0 success, 1 threshold, 2 invalid input or operation.\nCompare reads original logs. Omitted paths are matched privately.\nDoctor and fix previews keep the original JSON by default. Use --json-version 2 for an append preview without the existing file contents.\nOnly fix --apply ignore-env writes the change after validating the current file. No log-derived commands are executed.\nRedaction is best effort. Review reports before sharing.`);
   } else if(command==='analyze') {
     options(args.slice(args[0]?.startsWith('--')?0:1), ['--json','--markdown','--fail-on-findings']);
     if(args.includes('--json') && args.includes('--markdown')) throw new Error('Conflicting formats.');
@@ -42,17 +43,25 @@ try {
     console.log(JSON.stringify(compare(analyze(await input(args[0])),analyze(await input(args[1]))),null,2));
   } else if(command==='doctor'||command==='fix') {
     const dir=args[0]&&!args[0].startsWith('--')?args.shift():'.';
-    if(command==='doctor') options(args,['--json']);
-    else if(args.length && (args.length!==2 || args[0]!=='--apply' || args[1]!=='ignore-env'))
-      throw new Error('Unsupported fix.');
+    const {values, tokens}=parseArgs({args,options: {
+      'json-version':{type:'string'},
+      ...(command==='doctor'?{json:{type:'boolean'}}:{apply:{type:'string'}}),
+    },tokens:true});
+    options(tokens.map(token=>token.name), ['json-version','json','apply']);
+    const version=values['json-version'] ?? '1';
+    if (!['1','2'].includes(version) || (values.apply!==undefined &&
+      (values.apply!=='ignore-env' || values['json-version']!==undefined))) throw new Error('Unsupported fix or JSON version.');
     const {doctor,previewPatch,applyPatch}=await import('../src/doctor.js');
     const report=await doctor(dir);
-    const patches=report.patches.map(previewPatch);
-    if(command==='fix') {
-      const id=args[1];
-      if(id){const patch=patches.find(p=>p.id===id);if(!patch)throw new Error('No eligible patch.');console.log(JSON.stringify(await applyPatch(report.root,patch)));}
-      else console.log(JSON.stringify({message:'Preview only. Review before applying.',patches},null,2));
-    } else console.log(JSON.stringify({...report,patches},null,2));
+    if (values.apply) {
+      const patch=report.patches.find(p=>p.id===values.apply);
+      if (!patch) throw new Error('No eligible patch.');
+      console.log(JSON.stringify(await applyPatch(report.root,patch)));
+    } else {
+      const preview=command==='doctor'?report:{message:'Preview only. Review before applying.',patches:report.patches};
+      const output=version==='2'?{schemaVersion:2,...preview,patches:preview.patches.map(previewPatch)}:preview;
+      console.log(JSON.stringify(output,null,2));
+    }
   } else throw new Error('Unknown command.');
 } catch {
   console.error('DevRescue: invalid options, unavailable file or invalid input. See --help.');

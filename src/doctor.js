@@ -31,8 +31,11 @@ function addition(before) {
 function needsIgnore(text) {
   return !text.split(/\r?\n/).some(line => ['.env','/.env'].includes(line.trim()));
 }
+function legacyAddition(before) {
+  return (before && !before.endsWith('\n') ? '\n' : '')+'\n# Local credentials\n.env\n.env.local\n';
+}
 export function previewPatch({id,file,beforeHash,exists,before}) {
-  return {version:1,operation:'append',id,file,beforeHash,exists,delta:addition(before)};
+  return {version:2,operation:'append',id,file,beforeHash,exists,delta:addition(before)};
 }
 function envKeys(text) {return [...text.matchAll(/^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=/gm)].map(m=>m[1]);}
 export async function doctor(directory) {
@@ -68,7 +71,7 @@ export async function doctor(directory) {
   // Only a narrow, reviewable patch is automatic. Never invent secret values.
   if (needsIgnore(ignore)) {
     add('env-ignore','Local .env is not explicitly ignored','Add .env to .gitignore; already tracked files require separate review.');
-    patches.push({id:'ignore-env',file:'.gitignore',before:ignore,after:ignore+addition(ignore),beforeHash:hash(ignore),exists:names.includes('.gitignore')});
+    patches.push({id:'ignore-env',file:'.gitignore',before:ignore,after:ignore+legacyAddition(ignore),beforeHash:hash(ignore),exists:names.includes('.gitignore')});
   }
   // Bounded scan; skip dependencies, build output, VCS, secrets and symlinks.
   let scanned = 0;
@@ -99,7 +102,7 @@ export async function applyPatch(root, patch) {
   if(!patch || patch.id!=='ignore-env' || patch.file!=='.gitignore' ||
     typeof patch.exists!=='boolean' || typeof patch.beforeHash!=='string' ||
     !/^[a-f0-9]{64}$/.test(patch.beforeHash)) throw new Error('Unsupported patch.');
-  const append = patch.version===1 && patch.operation==='append' && typeof patch.delta==='string';
+  const append = patch.version===2 && patch.operation==='append' && typeof patch.delta==='string';
   // Accept full legacy snapshots only when both match the current file and permitted edit.
   const fields = ['id','file','exists','beforeHash',...(append ? ['version','operation','delta'] : ['before','after'])];
   if(Object.keys(patch).length!==fields.length || !fields.every(key=>Object.hasOwn(patch,key)))
@@ -109,7 +112,7 @@ export async function applyPatch(root, patch) {
   if(present!==patch.exists) throw new Error('File changed since preview.');
   const before=present?await localText(root,patch.file):'';
   if(hash(before)!==patch.beforeHash) throw new Error('File changed since preview.');
-  const delta=addition(before);
+  const delta=append ? addition(before) : legacyAddition(before);
   if(!needsIgnore(before) || (append ? patch.delta!==delta : patch.before!==before || patch.after!==before+delta))
     throw new Error('Patch content mismatch.');
   if(present) {

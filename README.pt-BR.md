@@ -48,7 +48,9 @@ Use `analyze -` para stdin, `compare antes.log depois.log` para comparar, `docto
 
 Use os logs originais na comparação. O agrupamento e a comparação distinguem os caminhos em memória, mesmo quando o relatório mostra `[path omitted]`. A identidade privada não fica no JSON.
 
-As prévias de `doctor` e `fix` usam `version: 1`, `operation: "append"` e `delta` no lugar de `before` e `after`. O campo `delta` contém apenas o acréscimo. Nunca substitua o arquivo por esse conteúdo. O helper local `applyPatch` verifica a existência do arquivo, o SHA-256 original e o acréscimo exato permitido. Também aceita o formato antigo com os dois conteúdos integrais correspondentes. A CLI recalcula a proposta ao executar `fix . --apply ignore-env`.
+Os scripts existentes podem continuar usando `doctor --json` e `fix`. Por padrão, ambos mantêm o JSON original com os conteúdos completos em `before` e `after`. Use `--json-version 1` para selecionar esse formato explicitamente. Mantenha essas prévias no ambiente local, pois o arquivo pode conter caminhos ou comentários privados.
+
+Use `doctor . --json --json-version 2` ou `fix . --json-version 2` para obter um relatório com `schemaVersion: 2` e patches com `version: 2`, `operation: "append"`, `id`, `file`, `exists`, `beforeHash` e `delta`. Acrescente o delta ao arquivo validado. O helper local `applyPatch` valida os dois formatos, incluindo a existência do arquivo, o hash original e o acréscimo exato. `fix . --apply ignore-env` mantém o comportamento anterior de gravação e retorno.
 
 A conta hospedada consulta a API. O envio de um resumo exige revisão e ação explícita. Histórico, idioma e tema duram apenas na memória da página. Limpar descarta entradas, resultados, histórico e checklist. Arquivos baixados, dados de versões anteriores e relatórios remotos exigem exclusão separada.
 
