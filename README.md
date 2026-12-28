@@ -78,6 +78,10 @@ The root CLI and Action use the repository troubleshooting engine. The web app i
 
 Create `ci.log` in an earlier step. The action does not download job logs automatically. It writes sanitized Markdown to the job summary and supports Linux, Windows and macOS, including the older Bash shipped on macOS.
 
+## GitLab CI and CircleCI
+
+Token-free, zero-install examples that run the same dependency-free CLI are in [examples/gitlab-ci.yml](examples/gitlab-ci.yml) and [examples/circleci.yml](examples/circleci.yml). Copy either file to the repository root under its CI name, capture your log as shown, and review the sanitized Markdown report. Suggested commands are printed for review and never executed.
+
 ## Validation
 
 ```sh
