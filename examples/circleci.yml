@@ -27,11 +27,9 @@ jobs:
           name: Analyze log with DevRescue
           when: always
           command: node bin/devrescue.js analyze ci.log --markdown > devrescue-report.md
-      - when:
-          condition: always
-          steps:
-            - store_artifacts:
-                path: devrescue-report.md
+      # CircleCI stores artifacts after ordinary step failures as well.
+      - store_artifacts:
+          path: devrescue-report.md
 
 workflows:
   version: 2
