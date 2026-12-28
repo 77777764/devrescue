@@ -72,7 +72,7 @@ The root CLI and Action use the repository troubleshooting engine. The web app i
     persist-credentials: false
 - name: Analyze an existing log
   if: always()
-  uses: brunnojob/devrescue@57ad22588211cd3bb60c18e7fbdd70ab9bb7337d # 0.1.0 source snapshot
+  uses: brunnojob/devrescue@v0.1.0
   with:
     log-path: ./ci.log
     fail-on-findings: 'false'
@@ -107,7 +107,7 @@ Support maintenance through [GitHub Sponsors](https://github.com/sponsors/brunno
 
 ## Limits and trust
 
-The root package is `@brunnodev/devrescue` 0.1.0. Registry availability is unconfirmed. With a reviewed checkout, run `npm pack`, then `npx --offline --yes --package ./brunnodev-devrescue-0.1.0.tgz devrescue --help`. The Action example above pins an earlier source snapshot. Replace it with the full reviewed release commit once available.
+The root package is `@brunnodev/devrescue` 0.1.0. Registry availability is unconfirmed. With a reviewed checkout, run `npm pack`, then `npx --offline --yes --package ./brunnodev-devrescue-0.1.0.tgz devrescue --help`.
 
 - Root CLI and Action use 20 rules. Use `analyze -` for stdin, `compare before.log after.log` for changes, `doctor . --json` for repository checks and `fix .` for a preview. Only `fix . --apply ignore-env` changes the project. Use trusted, quiescent directories. Existing ignore files get an exclusive backup. Use JSON version 2 for a preview that omits existing ignore rules.
 - UTF-8 logs accept 2 MiB, 60,000 lines, 16,384 UTF-16 units per line and up to 200 groups. The root rejects excessive text and stops at the group cap. The browser and companion use 21 rules and flag partial results when line or group limits truncate input. See [limits](docs/LIMITATIONS.md).
