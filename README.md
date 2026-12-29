@@ -60,6 +60,7 @@ From the repository root, with Node.js 22+:
 node bin/devrescue.js analyze examples/build.log --markdown
 node bin/devrescue.js analyze examples/build.log --json
 node bin/devrescue.js analyze examples/build.log --format sarif > findings.sarif
+node bin/devrescue.js analyze examples/build.log --top 3
 node bin/devrescue.js doctor .
 ```
 

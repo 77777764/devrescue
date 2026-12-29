@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import {parseArgs} from 'node:util';
 import {readText, appendSummary} from '../src/files.js';
-import {analyze,compare,markdown,sarif,MAX_BYTES} from '../src/engine.js';
+import {analyze,compare,markdown,sarif,limitReport,MAX_BYTES} from '../src/engine.js';
 const args=process.argv.slice(2), command=args.shift();
 process.stdout.on('error', error => {
   if (error.code !== 'EPIPE') process.exitCode = 2;
@@ -29,23 +29,27 @@ async function input(file) {
 try {
   if(command==='--version') console.log('0.1.0');
   else if(!command||['--help','help','-h'].includes(command)) {
-    console.log(`DevRescue 0.1.0 — local troubleshooting, no paid API\n\nUsage:\n  devrescue analyze <log|-> [--json|--markdown|--format sarif] [--fail-on-findings]\n  devrescue compare <before.log> <after.log>\n  devrescue doctor [directory] [--json] [--json-version 1|2]\n  devrescue fix [directory] [--json-version 1|2 | --apply ignore-env]\n\nUTF-8 text only. 2 MiB, 60,000 lines, 16,384 UTF-16 units per line, 200 findings. Exit 0 success, 1 threshold, 2 invalid input or operation.\nCompare reads original logs. Omitted paths are matched privately.\nDoctor and fix previews keep the original JSON by default. Use --json-version 2 for an append preview without the existing file contents.\nOnly fix --apply ignore-env writes the change after validating the current file. No log-derived commands are executed.\nRedaction is best effort. Review reports before sharing.`);
+    console.log(`DevRescue 0.1.0 — local troubleshooting, no paid API\n\nUsage:\n  devrescue analyze <log|-> [--json|--markdown|--format sarif] [--fail-on-findings] [--top <N>]\n  devrescue compare <before.log> <after.log>\n  devrescue doctor [directory] [--json] [--json-version 1|2]\n  devrescue fix [directory] [--json-version 1|2 | --apply ignore-env]\n\nUTF-8 text only. 2 MiB, 60,000 lines, 16,384 UTF-16 units per line, 200 findings. Exit 0 success, 1 threshold, 2 invalid input or operation.\nCompare reads original logs. Omitted paths are matched privately.\nDoctor and fix previews keep the original JSON by default. Use --json-version 2 for an append preview without the existing file contents.\nOnly fix --apply ignore-env writes the change after validating the current file. No log-derived commands are executed.\nRedaction is best effort. Review reports before sharing.`);
   } else if(command==='analyze') {
     const file = args[0] && !args[0].startsWith('--') ? args.shift() : null;
     const {values, tokens} = parseArgs({args, options: {
-      json: {type:'boolean'}, markdown: {type:'boolean'}, format: {type:'string'},
+      json: {type:'boolean'}, markdown: {type:'boolean'}, format: {type:'string'}, top: {type:'string'},
       'fail-on-findings': {type:'boolean'},
     }, tokens:true});
-    options(tokens.map(token => token.name), ['json','markdown','format','fail-on-findings']);
+    options(tokens.map(token => token.name), ['json','markdown','format','top','fail-on-findings']);
     if (values.format !== undefined && values.format !== 'sarif') throw new Error('Unknown format.');
     if ([values.json, values.markdown, values.format].filter(Boolean).length > 1)
       throw new Error('Conflicting formats.');
-    const report = analyze(await input(file));
+    const top = Number(values.top);
+    if (values.top !== undefined && (!/^\d+$/.test(values.top) || !Number.isSafeInteger(top) || top < 1))
+      throw new Error('--top expects a positive integer.');
+    const full = analyze(await input(file));
+    const report = values.top === undefined ? full : limitReport(full, top);
     const output = values.format === 'sarif' ? JSON.stringify(sarif(report),null,2)
       : values.json ? JSON.stringify(report,null,2) : markdown(report);
     console.log(output);
     if(process.env.GITHUB_STEP_SUMMARY)await appendSummary(process.env.GITHUB_STEP_SUMMARY,markdown(report)+'\n');
-    if(values['fail-on-findings']&&report.findings.length)process.exitCode=1;
+    if(values['fail-on-findings']&&full.findings.length)process.exitCode=1;
   } else if(command==='compare') {
     if(args.length!==2 || args.some(x=>x.startsWith('--')) || args.every(x=>x==='-'))throw new Error('Provide two log paths.');
     console.log(JSON.stringify(compare(analyze(await input(args[0])),analyze(await input(args[1]))),null,2));
