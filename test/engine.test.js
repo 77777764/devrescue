@@ -331,3 +331,17 @@ test('A second panic in a deferred call shares the same Go stack', () => {
   assert.equal(findings[0].id, 'go-panic');
   assert.deepEqual(findings[0].location, {file:'main.go', line:4});
 });
+
+test('a build error only suppresses a build summary for the same Go package', () => {
+  const {findings} = analyze([
+    '# example.invalid/first',
+    './main.go:4:8: undefined: value',
+    'FAIL\texample.invalid/other [build failed]',
+    'FAIL\texample.invalid/first [build failed]',
+    'FAIL\texample.invalid/third [setup failed]',
+  ].join('\n'));
+  assert.deepEqual(findings.map(f => [f.id, f.logLine, f.occurrences]), [
+    ['go-build', 2, 1],
+    ['test-failure', 3, 2],
+  ]);
+});

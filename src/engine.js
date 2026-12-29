@@ -133,7 +133,8 @@ export function analyze(input) {
   // In verbose mode the assertion precedes the FAIL line. Parallel subtests
   // can interleave, so keep their locations by name only while parsing.
   const goLocations = new Map();
-  let runningTest, goFailure = false;
+  const failedBuildPackages = new Set();
+  let runningTest, goRuntimeFailure = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (line.startsWith('=== ')) {
@@ -161,7 +162,8 @@ export function analyze(input) {
         // Accept spaces in paths without treating prose before a bare filename as a path.
         if (match[1].includes(' ') && !/^\S*[\\/]/.test(match[1]) && !/^# \S+(?: \[\S+\])?$/.test(lines[i-1])) continue;
         location = {file: match[1], line: Number(match[2]), column: Number(match[3])};
-        goFailure = true;
+        const header = /^# (\S+)(?: \[\S+\])?$/.exec(lines[i-1]);
+        if (header) failedBuildPackages.add(header[1]);
       } else if (r.id === 'go-test') {
         // Both t.Log and t.Error print source lines. Prefer the last one, as in verbose mode.
         location = goLocations.get(match[1]) || null;
@@ -172,15 +174,20 @@ export function analyze(input) {
         }
         goLocations.delete(match[1]);
         if (!location && goTest.exec(lines[i+1])?.[1].startsWith(match[1] + '/')) continue;
-        goFailure = true;
+        goRuntimeFailure = true;
       } else if (r.id === 'go-panic') {
         location = goPanicLocation(lines, i);
         if (location === undefined) continue;
-        goFailure = true;
-      } else if (r.id === 'test-failure' && goFailure && /^FAIL\t\S+\s+(?:\d+\.\d+s|\[(?:build|setup) failed\])$/.test(line)) {
-        // Go's final package summary repeats a failure we already located.
-        goFailure = false;
-        continue;
+        goRuntimeFailure = true;
+      } else if (r.id === 'test-failure') {
+        const buildSummary = /^FAIL\t(\S+)\s+\[build failed\]$/.exec(line);
+        if (buildSummary && failedBuildPackages.delete(buildSummary[1])) continue;
+        const testSummary = /^FAIL\t\S+\s+\d+\.\d+s$/.test(line);
+        if (testSummary) {
+          const repeated = goRuntimeFailure && lines[i-1] === 'FAIL';
+          goRuntimeFailure = false;
+          if (repeated) continue;
+        }
       }
       const detail = r.id === 'docker-build' ? dockerBuildDetails(line, r) : r;
       const key = findingKey({id:r.id, location});
