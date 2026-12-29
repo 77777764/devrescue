@@ -27,12 +27,14 @@ O endereço local inclui `/devrescue/`. O CLI raiz usa Node 22 ou superior:
 
 ```sh
 node bin/devrescue.js analyze examples/build.log --markdown
+node bin/devrescue.js analyze examples/build.log --format sarif > findings.sarif
 node bin/devrescue.js doctor .
 ```
 
 ## GitLab CI e CircleCI
 
 Exemplos sem token e sem instalação, que executam o mesmo CLI local sem dependências, estão em [examples/gitlab-ci.yml](examples/gitlab-ci.yml) e [examples/circleci.yml](examples/circleci.yml). Copie um dos arquivos para a raiz do repositório com o nome esperado pela CI, capture seu log como indicado e revise o relatório Markdown sanitizado. Os comandos sugeridos são apenas exibidos para revisão e nunca são executados.
+O CLI raiz gera o relatório SARIF 2.1.0 localmente. Cada grupo inclui o número de ocorrências e a primeira linha do log. Alguns leitores ocultam resultados sem um caminho relativo e uma linha de código válidos. Revise os caminhos antes de compartilhar o arquivo.
 
 ## Publicação
 

@@ -59,8 +59,15 @@ From the repository root, with Node.js 22+:
 ```sh
 node bin/devrescue.js analyze examples/build.log --markdown
 node bin/devrescue.js analyze examples/build.log --json
+node bin/devrescue.js analyze examples/build.log --format sarif > findings.sarif
 node bin/devrescue.js doctor .
 ```
+
+The root CLI can write a local SARIF 2.1.0 report to stdout. Each grouped finding
+includes its occurrence count and first log line. Only supported relative source
+paths with a valid line become code locations. Some viewers hide findings without
+locations. Review paths before sharing. Nothing is uploaded. You can combine this
+format with `--fail-on-findings` to exit with status 1 after writing the report.
 
 The root CLI and Action use the repository troubleshooting engine. The web app includes its newer browser analyzer and a separately tested compiled CLI companion under `apps/web/bin`. Both are signature-based; findings may differ. Neither uploads logs or runs suggestions.
 

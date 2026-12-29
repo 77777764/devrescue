@@ -140,3 +140,38 @@ export function markdown(report) {
   ])].join('\n');
 }
 
+
+function sarifLocation({file, line, column}) {
+  if (exportPath(file) === omittedPath || /^[\\/]/.test(file) ||
+      !Number.isSafeInteger(line) || line < 1) return;
+  const parts = file.split(/[\\/]/).filter(part => part && part !== '.');
+  if (!parts.length) return;
+  const uri = parts.map(encodeURIComponent).join('/');
+  const region = {startLine: line};
+  if (Number.isSafeInteger(column) && column > 0) region.startColumn = column;
+  return {physicalLocation: {artifactLocation: {uri}, region}};
+}
+
+export function sarif(report) {
+  const driver = {name: 'DevRescue', rules: []};
+  const indices = new Map();
+  const results = report.findings.map(f => {
+    if (!indices.has(f.id)) {
+      indices.set(f.id, driver.rules.length);
+      driver.rules.push({
+        id: f.id, shortDescription: {text: f.title}, fullDescription: {text: f.cause},
+        properties: {tags: [f.category]},
+      });
+    }
+    const result = {
+      ruleId: f.id, ruleIndex: indices.get(f.id), level: f.severity,
+      message: {text: f.title + ' (' + f.evidence + ')'},
+      properties: {occurrences: f.occurrences, logLine: f.logLine},
+    };
+    // A line in the input log is evidence, never a source location.
+    const location = f.location && sarifLocation(f.location);
+    if (location) result.locations = [location];
+    return result;
+  });
+  return {version: '2.1.0', runs: [{tool: {driver}, results}]};
+}

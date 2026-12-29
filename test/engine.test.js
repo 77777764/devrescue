@@ -133,3 +133,69 @@ test('Docker build / BuildKit failures isolate stage and exit code diagnostics w
   assert.ok(!JSON.stringify(exit137).includes('secret-sentinel'));
   assert.ok(!markdown(exit137).includes('secret-sentinel'));
 });
+
+test('SARIF groups results, links unique rules and keeps redacted evidence', () => {
+  const line = 'src/api.ts(45,7): error TS2322: private-sentinel';
+  const log = [line, line, 'src/api.ts:46:2 error TS2322: other', 'ENOSPC'].join('\n');
+  const result = cli(['analyze','-','--format','sarif','--fail-on-findings'], log);
+  assert.equal(result.status, 1);
+  assert.equal(result.stderr, '');
+  assert.doesNotMatch(result.stdout, /private-sentinel/);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.version, '2.1.0');
+  assert.equal(report.runs.length, 1);
+  const [{tool, results}] = report.runs;
+  assert.equal(tool.driver.name, 'DevRescue');
+  assert.deepEqual(tool.driver.rules.map(rule => rule.id), ['typescript', 'disk']);
+  assert.deepEqual(results.map(r => r.ruleId), ['typescript', 'typescript', 'disk']);
+  for (const r of results) {
+    assert.equal(tool.driver.rules[r.ruleIndex].id, r.ruleId);
+    assert.equal(r.level, 'error');
+    assert.match(r.message.text, /log line/);
+  }
+  assert.equal(results[0].properties.occurrences, 2);
+  assert.equal(results[0].properties.logLine, 1);
+  assert.deepEqual(results[0].locations, [{physicalLocation: {
+    artifactLocation: {uri:'src/api.ts'}, region: {startLine:45, startColumn:7},
+  }}]);
+  assert.equal(results[2].locations, undefined);
+  assert.equal(cli(['analyze','-','--format=sarif'], log).stdout, result.stdout);
+});
+
+test('SARIF normalizes relative paths and never invents locations for unsafe input', () => {
+  const files = ['src\\api.ts', '../outside.ts', '/home/private.ts', 'src/[private].ts', 'src/zero.ts'];
+  const log = files.map((file, i) => file + ':' + (i === 4 ? 0 : 5) + ':1 error TS2322: x').join('\n') +
+    '\n  File "lib/my file.py", line 9\nModuleNotFoundError: No module named x';
+  const result = cli(['analyze','-','--format','sarif'], log);
+  assert.equal(result.status, 0);
+  assert.doesNotMatch(result.stdout, /private|outside|zero|path omitted/);
+  const {results} = JSON.parse(result.stdout).runs[0];
+  assert.equal(results.length, 6);
+  assert.equal(results[0].locations[0].physicalLocation.artifactLocation.uri, 'src/api.ts');
+  assert.ok(results.slice(1,5).every(r => !r.locations));
+  const python = results[5].locations[0].physicalLocation;
+  assert.equal(python.artifactLocation.uri, 'lib/my%20file.py');
+  assert.deepEqual(python.region, {startLine:9});
+});
+
+test('SARIF supports empty input, preserves summaries and rejects conflicting formats', t => {
+  const empty = cli(['analyze','--format','sarif','--fail-on-findings'], '');
+  assert.equal(empty.status, 0);
+  assert.deepEqual(JSON.parse(empty.stdout).runs[0].results, []);
+  const dir = mkdtempSync(join(tmpdir(), 'devrescue-sarif-'));
+  t.after(() => rmSync(dir,{recursive:true,force:true}));
+  const summary = join(dir, 'summary.md');
+  writeFileSync(summary, '');
+  const run = cli(['analyze','examples/build.log','--format','sarif'], undefined, {GITHUB_STEP_SUMMARY:summary});
+  assert.equal(run.status, 0);
+  assert.ok(JSON.parse(run.stdout).runs[0].results.length);
+  assert.match(readFileSync(summary,'utf8'), /^# DevRescue report/);
+  for (const flags of [
+    ['--format'], ['--format','other'], ['--format=sarif','--format','sarif'],
+    ['--format','sarif','--markdown'], ['--json','--format=sarif'], ['--format=sarif','--bad'],
+  ]) {
+    const invalid = cli(['analyze','-',...flags], 'ENOSPC');
+    assert.equal(invalid.status, 2);
+    assert.equal(invalid.stdout, '');
+  }
+});
