@@ -90,10 +90,18 @@ export function compare(before, after) {
   const old = new Set(before.findings.map(comparisonKey)), current = new Set(after.findings.map(comparisonKey));
   return {added:after.findings.filter(f=>!old.has(comparisonKey(f))), resolved:before.findings.filter(f=>!current.has(comparisonKey(f))), recurring:after.findings.filter(f=>old.has(comparisonKey(f))), note:'Resolved means absent from this log, not independently verified fixed.'};
 }
+export function limitReport(report, top) {
+  if (!Number.isInteger(top) || top < 1) throw new Error('--top expects a positive integer.');
+  const ranked = report.findings
+    .map((finding, index) => ({finding, index}))
+    .sort((a, b) => b.finding.occurrences - a.finding.occurrences || a.index - b.index)
+    .map(({finding}) => finding);
+  return {...report, findings: ranked.slice(0, top), hiddenFindings: Math.max(0, ranked.length - top)};
+}
 export function markdown(report) {
   const safe = s => String(s).replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/`/g, '').replace(/\r?\n/g, ' ');
   return ['# DevRescue report', '', report.note, '', ...report.findings.flatMap(f=>[
     `## ${safe(f.title)}`, `${f.location ? `${safe(f.location.file).replace(/[^a-zA-Z0-9 .\/-]/g,c=>'&#'+c.charCodeAt(0)+';')}:${f.location.line} · ` : ''}Log line ${f.logLine} · ${f.occurrences} occurrence(s)`, '', `> ${safe(f.evidence)}`, '', safe(f.cause), '', ...f.steps.map(s=>`- ${safe(s)}`), ''
-  ])].join('\n');
+  ]), ...(report.hiddenFindings ? [`_${report.hiddenFindings} more grouped finding(s) hidden by --top. Run without --top to see all._`, ''] : [])].join('\n');
 }
 

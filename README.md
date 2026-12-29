@@ -59,6 +59,7 @@ From the repository root, with Node.js 22+:
 ```sh
 node bin/devrescue.js analyze examples/build.log --markdown
 node bin/devrescue.js analyze examples/build.log --json
+node bin/devrescue.js analyze examples/build.log --top 3 --copy  # top grouped findings only; copy summary to clipboard
 node bin/devrescue.js doctor .
 ```
 

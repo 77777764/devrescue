@@ -11,7 +11,7 @@
     "devrescue": "bin/devrescue.js"
   },
   "scripts": {
-    "test": "node --test test/doctor.test.js test/engine.test.js",
+    "test": "node --test test/doctor.test.js test/engine.test.js test/cli.test.js",
     "demo": "node bin/devrescue.js analyze examples/build.log",
     "doctor": "node bin/devrescue.js doctor .",
     "start": "npm --prefix apps/web run api:start"
@@ -19,6 +19,7 @@
   "files": [
     "src/engine.js",
     "src/doctor.js",
+    "src/clipboard.js",
     "src/files.js",
     "bin/devrescue.js",
     "examples/build.log",

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import {parseArgs} from 'node:util';
 import {readText, appendSummary} from '../src/files.js';
-import {analyze,compare,markdown,MAX_BYTES} from '../src/engine.js';
+import {analyze,compare,markdown,limitReport,MAX_BYTES} from '../src/engine.js';
+import {copyToClipboard} from '../src/clipboard.js';
 const args=process.argv.slice(2), command=args.shift();
 process.stdout.on('error', error => {
   if (error.code !== 'EPIPE') process.exitCode = 2;
@@ -29,15 +30,32 @@ async function input(file) {
 try {
   if(command==='--version') console.log('0.1.0');
   else if(!command||['--help','help','-h'].includes(command)) {
-    console.log(`DevRescue 0.1.0 — local troubleshooting, no paid API\n\nUsage:\n  devrescue analyze <log|-> [--json|--markdown] [--fail-on-findings]\n  devrescue compare <before.log> <after.log>\n  devrescue doctor [directory] [--json] [--json-version 1|2]\n  devrescue fix [directory] [--json-version 1|2 | --apply ignore-env]\n\nUTF-8 text only. 2 MiB, 60,000 lines, 16,384 UTF-16 units per line, 200 findings. Exit 0 success, 1 threshold, 2 invalid input or operation.\nCompare reads original logs. Omitted paths are matched privately.\nDoctor and fix previews keep the original JSON by default. Use --json-version 2 for an append preview without the existing file contents.\nOnly fix --apply ignore-env writes the change after validating the current file. No log-derived commands are executed.\nRedaction is best effort. Review reports before sharing.`);
+    console.log(`DevRescue 0.1.0 — local troubleshooting, no paid API\n\nUsage:\n  devrescue analyze <log|-> [--json|--markdown] [--fail-on-findings] [--top <N>] [--copy]\n  devrescue compare <before.log> <after.log>\n  devrescue doctor [directory] [--json] [--json-version 1|2]\n  devrescue fix [directory] [--json-version 1|2 | --apply ignore-env]\n\nUTF-8 text only. 2 MiB, 60,000 lines, 16,384 UTF-16 units per line, 200 findings. Exit 0 success, 1 threshold, 2 invalid input or operation.\nCompare reads original logs. Omitted paths are matched privately.\nDoctor and fix previews keep the original JSON by default. Use --json-version 2 for an append preview without the existing file contents.\nOnly fix --apply ignore-env writes the change after validating the current file. No log-derived commands are executed.\nRedaction is best effort. Review reports before sharing.`);
   } else if(command==='analyze') {
-    options(args.slice(args[0]?.startsWith('--')?0:1), ['--json','--markdown','--fail-on-findings']);
-    if(args.includes('--json') && args.includes('--markdown')) throw new Error('Conflicting formats.');
-    const report=analyze(await input(args[0]?.startsWith('--')?null:args[0]));
-    const output=args.includes('--json')?JSON.stringify(report,null,2):markdown(report);
+    const file=args[0] && !args[0].startsWith('--') ? args.shift() : null;
+    let top;
+    const flags=[];
+    for (let i=0;i<args.length;i++) {
+      const arg=args[i];
+      if (arg==='--top' || arg.startsWith('--top=')) {
+        if (top!==undefined) throw new Error('Duplicate --top.');
+        const value=arg==='--top' ? args[++i] : arg.slice('--top='.length);
+        if (!/^\d+$/.test(value ?? '') || Number(value)<1) throw new Error('--top expects a positive integer.');
+        top=Number(value);
+      } else flags.push(arg);
+    }
+    options(flags, ['--json','--markdown','--fail-on-findings','--copy']);
+    if(flags.includes('--json') && flags.includes('--markdown')) throw new Error('Conflicting formats.');
+    const full=analyze(await input(file));
+    const report=top===undefined ? full : limitReport(full, top);
+    const output=flags.includes('--json')?JSON.stringify(report,null,2):markdown(report);
     console.log(output);
+    if (flags.includes('--copy')) {
+      try { copyToClipboard(output+'\n'); }
+      catch { console.error('DevRescue: could not copy to the clipboard (no pbcopy/clip/wl-copy/xclip/xsel available).'); process.exitCode=2; }
+    }
     if(process.env.GITHUB_STEP_SUMMARY)await appendSummary(process.env.GITHUB_STEP_SUMMARY,markdown(report)+'\n');
-    if(args.includes('--fail-on-findings')&&report.findings.length)process.exitCode=1;
+    if(flags.includes('--fail-on-findings')&&full.findings.length&&process.exitCode!==2)process.exitCode=1;
   } else if(command==='compare') {
     if(args.length!==2 || args.some(x=>x.startsWith('--')) || args.every(x=>x==='-'))throw new Error('Provide two log paths.');
     console.log(JSON.stringify(compare(analyze(await input(args[0])),analyze(await input(args[1]))),null,2));
