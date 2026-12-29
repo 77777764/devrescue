@@ -19,10 +19,11 @@ export const rules = [
   rule('typescript', /error TS\d+:/, 'TypeScript compilation failed', 'The compiler diagnostic identifies the constraint that failed.', ['npx tsc --noEmit', 'Use the diagnostic and source location to update the type or implementation; rerun tests.'], 'build'),
   rule('port', /EADDRINUSE|address already in use/i, 'Port is already occupied', 'Another process is listening on the requested address.', ['Find the port owner using your OS process tools.', 'Stop the known process or choose an unused port; do not kill arbitrary processes.']),
   rule('disk', /ENOSPC|no space left on device/i, 'Disk space or watcher limit exhausted', 'ENOSPC can mean disk capacity, inodes, or a file watcher quota.', ['df -h', 'df -i', 'Check watcher limits and generated files before deleting anything.']),
-  rule('memory', /heap out of memory|JavaScript heap out of memory|OOMKilled|out of memory|exit code 137/i, 'Process exceeded available memory', 'Memory pressure or an OOM kill may have terminated the process.', ['Inspect runner/container memory limits and peak usage.', 'Reduce build concurrency before increasing the memory limit.']),
+  rule('memory', /heap out of memory|JavaScript heap out of memory|OOMKilled|out of memory|exit code:?\s*137/i, 'Process exceeded available memory', 'Memory pressure or an OOM kill may have terminated the process.', ['Inspect runner/container memory limits and peak usage.', 'Reduce build concurrency before increasing the memory limit.']),
   rule('permission', /EACCES|permission denied/i, 'Access was denied', 'The process lacks access to a path or socket.', ['Check the reported path, owner and current user.', 'Fix the specific permission; avoid sudo installs and chmod 777.']),
   rule('docker', /Cannot connect to the Docker daemon|docker daemon is not running/i, 'Docker daemon is unavailable', 'Docker is stopped or the configured context/socket is wrong.', ['docker context show', 'docker info', 'Start Docker and check the selected context.'], 'containers'),
   rule('docker-platform', /no matching manifest for|exec format error/i, 'Container architecture mismatch', 'The image or executable may target another OS/CPU.', ['docker version', 'Inspect image architecture and build for the target platform.'], 'containers'),
+  rule('docker-build', /\bERROR\s+\[[^\]\r\n]{1,120}\]\s+(?:RUN|COPY|ADD)\b|executor failed running\b|process\s+"[^"\r\n]{1,512}"\s+did not complete successfully:\s+exit code:\s*[1-9]\d*|The command '.{1,512}' returned a non-zero code:\s*[1-9]\d*/i, 'Docker build stage failed', 'A Dockerfile build stage exited non-zero (exit 1 = command error, 127 = command not found in base image, 137 = OOM killed).', ['docker build --progress=plain --target <stage> .', 'Review the failing Dockerfile stage, base image tools, and preceding build output before rebuilding.'], 'containers'),
   rule('db-auth', /password authentication failed|SQLSTATE\W*28P01/i, 'Database authentication failed', 'The server rejected the database identity.', ['Check server-side secret configuration and username.', 'Never put database credentials in browser code or logs.'], 'database'),
   rule('db-migration', /relation .{1,512} does not exist|SQLSTATE\W*42P01|P3009|P3018/i, 'Schema or migration state mismatch', 'The connected database may lack a required relation or have a failed migration.', ['Check the target database and migration status.', 'Back up data and review pending migrations before applying them.'], 'database'),
   rule('db-connect', /ECONNREFUSED.{0,512}5432|could not connect to server|remaining connection slots|too many clients/i, 'Database connection unavailable', 'Check database reachability, firewall, pool limits and server state.', ['Verify the server and TLS settings from the backend host.', 'Inspect pool usage and network rules without opening public access.'], 'database'),
@@ -53,6 +54,39 @@ function comparisonKey(finding) {
   if (!key) throw new Error('Compare the original logs to distinguish omitted paths.');
   return key;
 }
+function dockerBuildDetails(line, base) {
+  if (/(?:exit|non-zero) code:?\s*127\b/i.test(line)) {
+    return {
+      title: 'Docker build command not found (exit 127)',
+      cause: 'A Dockerfile RUN step exited with code 127 because a required binary or shell tool is missing or not on PATH in the stage base image.',
+      steps: [
+        'docker build --progress=plain --target <stage> .',
+        'Inspect the stage FROM base image and PATH; install the missing tool in that stage or use a builder image that includes it.',
+      ],
+    };
+  }
+  if (/(?:exit|non-zero) code:?\s*137\b/i.test(line)) {
+    return {
+      title: 'Docker build stage killed by OOM (exit 137)',
+      cause: 'A Dockerfile stage exited with code 137 (SIGKILL), commonly because the build step exceeded the container or runner memory limit.',
+      steps: [
+        'docker build --progress=plain --target <stage> .',
+        'Inspect Docker daemon or CI runner memory limits and reduce parallel compiler/bundler jobs before raising memory.',
+      ],
+    };
+  }
+  if (/(?:exit|non-zero) code:?\s*1\b/i.test(line)) {
+    return {
+      title: 'Docker build stage exited with code 1',
+      cause: 'A Dockerfile RUN command returned exit code 1; inspect the preceding compiler, linter, or package-manager error inside that stage.',
+      steps: [
+        'docker build --progress=plain --target <stage> .',
+        'Review the failing stage command and lockfile/source inputs locally before rebuilding.',
+      ],
+    };
+  }
+  return {title: base.title, cause: base.cause, steps: base.steps};
+}
 export function analyze(input) {
   if (BufferByteLength(input) > MAX_BYTES) throw new Error('Log exceeds 2 MiB; split it before analysis.');
   if (input.includes('\0') || /^\uFEFF?PK(?:\x03\x04|\x05\x06|\x07\x08)/.test(input)) throw new Error('Binary log.');
@@ -75,10 +109,19 @@ export function analyze(input) {
     for (const r of rules) {
       if (!r.pattern.test(line)) continue;
       const location = loc ? {file: loc[1], line: Number(loc[2] || loc[4]), column: Number(loc[3] || loc[5] || 1)} : (r.id.startsWith('python-') ? pythonLocation : null);
+      const detail = r.id === 'docker-build' ? dockerBuildDetails(line, r) : r;
       const key = findingKey({id:r.id, location});
       const existing = findings.get(key);
-      if (existing) { existing.occurrences++; continue; }
-      findings.set(key, {id:r.id, category:r.category, severity:'error', title:r.title, cause:r.cause, confidence:'pattern-match', location, logLine:i+1, evidence:r.id+' at log line '+(i+1), occurrences:1, steps:r.steps, automaticFix:false});
+      if (existing) {
+        existing.occurrences++;
+        if (r.id === 'docker-build' && detail.title !== r.title && existing.title === r.title) {
+          existing.title = detail.title;
+          existing.cause = detail.cause;
+          existing.steps = detail.steps;
+        }
+        continue;
+      }
+      findings.set(key, {id:r.id, category:r.category, severity:'error', title:detail.title, cause:detail.cause, confidence:'pattern-match', location, logLine:i+1, evidence:r.id+' at log line '+(i+1), occurrences:1, steps:detail.steps, automaticFix:false});
       if (findings.size >= 200) break;
     }
     if (findings.size >= 200) break;
@@ -90,10 +133,53 @@ export function compare(before, after) {
   const old = new Set(before.findings.map(comparisonKey)), current = new Set(after.findings.map(comparisonKey));
   return {added:after.findings.filter(f=>!old.has(comparisonKey(f))), resolved:before.findings.filter(f=>!current.has(comparisonKey(f))), recurring:after.findings.filter(f=>old.has(comparisonKey(f))), note:'Resolved means absent from this log, not independently verified fixed.'};
 }
+export function limitReport(report, top) {
+  if (!Number.isInteger(top) || top < 1) throw new Error('--top expects a positive integer.');
+  const ranked = report.findings
+    .map((finding, index) => ({finding, index}))
+    .sort((a, b) => b.finding.occurrences - a.finding.occurrences || a.index - b.index)
+    .map(({finding}) => finding);
+  return {...report, findings: ranked.slice(0, top), hiddenFindings: Math.max(0, ranked.length - top)};
+}
 export function markdown(report) {
   const safe = s => String(s).replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/`/g, '').replace(/\r?\n/g, ' ');
   return ['# DevRescue report', '', report.note, '', ...report.findings.flatMap(f=>[
     `## ${safe(f.title)}`, `${f.location ? `${safe(f.location.file).replace(/[^a-zA-Z0-9 .\/-]/g,c=>'&#'+c.charCodeAt(0)+';')}:${f.location.line} · ` : ''}Log line ${f.logLine} · ${f.occurrences} occurrence(s)`, '', `> ${safe(f.evidence)}`, '', safe(f.cause), '', ...f.steps.map(s=>`- ${safe(s)}`), ''
-  ])].join('\n');
+  ]), ...(report.hiddenFindings ? [`_${report.hiddenFindings} more grouped finding(s) hidden by --top. Run without --top to see all._`, ''] : [])].join('\n');
 }
 
+
+function sarifLocation({file, line, column}) {
+  if (exportPath(file) === omittedPath || /^[\\/]/.test(file) ||
+      !Number.isSafeInteger(line) || line < 1) return;
+  const parts = file.split(/[\\/]/).filter(part => part && part !== '.');
+  if (!parts.length) return;
+  const uri = parts.map(encodeURIComponent).join('/');
+  const region = {startLine: line};
+  if (Number.isSafeInteger(column) && column > 0) region.startColumn = column;
+  return {physicalLocation: {artifactLocation: {uri}, region}};
+}
+
+export function sarif(report) {
+  const driver = {name: 'DevRescue', rules: []};
+  const indices = new Map();
+  const results = report.findings.map(f => {
+    if (!indices.has(f.id)) {
+      indices.set(f.id, driver.rules.length);
+      driver.rules.push({
+        id: f.id, shortDescription: {text: f.title}, fullDescription: {text: f.cause},
+        properties: {tags: [f.category]},
+      });
+    }
+    const result = {
+      ruleId: f.id, ruleIndex: indices.get(f.id), level: f.severity,
+      message: {text: f.title + ' (' + f.evidence + ')'},
+      properties: {occurrences: f.occurrences, logLine: f.logLine},
+    };
+    // A line in the input log is evidence, never a source location.
+    const location = f.location && sarifLocation(f.location);
+    if (location) result.locations = [location];
+    return result;
+  });
+  return {version: '2.1.0', runs: [{tool: {driver}, results}]};
+}

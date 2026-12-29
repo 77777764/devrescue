@@ -1,0 +1,17 @@
+#1 [internal] load build definition from Dockerfile
+#2 [internal] load metadata for docker.io/library/node:22-alpine
+#5 [builder 3/6] COPY package.json package-lock.json ./
+#6 [builder 4/6] RUN npm ci && npm run build
+#6 12.40 /bin/sh: 1: vite: not found
+#6 ERROR: process "/bin/sh -c npm ci && npm run build" did not complete successfully: exit code: 127
+------
+ > [builder 4/6] RUN npm ci && npm run build:
+12.40 /bin/sh: 1: vite: not found
+------
+Dockerfile:14
+--------------------
+  12 |     COPY package.json package-lock.json ./
+  13 |     COPY . .
+  14 | >>> RUN npm ci && npm run build
+--------------------
+ERROR: failed to solve: process "/bin/sh -c npm ci && npm run build" did not complete successfully: exit code: 127

@@ -59,8 +59,16 @@ From the repository root, with Node.js 22+:
 ```sh
 node bin/devrescue.js analyze examples/build.log --markdown
 node bin/devrescue.js analyze examples/build.log --json
+node bin/devrescue.js analyze examples/build.log --format sarif > findings.sarif
+node bin/devrescue.js analyze examples/build.log --top 3
 node bin/devrescue.js doctor .
 ```
+
+The root CLI can write a local SARIF 2.1.0 report to stdout. Each grouped finding
+includes its occurrence count and first log line. Only supported relative source
+paths with a valid line become code locations. Some viewers hide findings without
+locations. Review paths before sharing. Nothing is uploaded. You can combine this
+format with `--fail-on-findings` to exit with status 1 after writing the report.
 
 The root CLI and Action use the repository troubleshooting engine. The web app includes its newer browser analyzer and a separately tested compiled CLI companion under `apps/web/bin`. Both are signature-based; findings may differ. Neither uploads logs or runs suggestions.
 
@@ -79,6 +87,10 @@ The root CLI and Action use the repository troubleshooting engine. The web app i
 ```
 
 Create `ci.log` in an earlier step. The action does not download job logs automatically. It writes sanitized Markdown to the job summary and supports Linux, Windows and macOS, including the older Bash shipped on macOS.
+
+## GitLab CI and CircleCI
+
+Token-free, zero-install examples that run the same dependency-free CLI are in [examples/gitlab-ci.yml](examples/gitlab-ci.yml) and [examples/circleci.yml](examples/circleci.yml). Copy either file to the repository root under its CI name, capture your log as shown, and review the sanitized Markdown report. Suggested commands are printed for review and never executed.
 
 ## Validation
 
