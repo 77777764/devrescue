@@ -1,0 +1,15 @@
+=== RUN   TestOK
+    good_test.go:6: generated.go:44:17: debug record
+    good_test.go:7: panic: fixture example only
+--- PASS: TestOK (0.00s)
+PASS
+ok  	example.invalid/demo/pass	0.002s
+src/main.go:28:4: warning: style only
+info: generated.go:3:8: source map entry
+log record file.go:5:6: message
+--- FAIL: validation skipped
+panic: simulated notification
+thread 'main' panicked at src/main.rs:3:5:
+goroutine 1 [waiting]:
+main.wait()
+	example.invalid/demo/pass/main.go:14 +0x8

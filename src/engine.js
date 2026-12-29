@@ -9,6 +9,7 @@ export function sanitize(value) {
     .replace(/-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]{0,40}PRIVATE KEY-----|$)/g, '[REDACTED_PRIVATE_KEY]');
 }
 const rule = (id, pattern, title, cause, steps, category = 'environment') => ({id, pattern, title, cause, steps, category});
+const goTest = /^[ \t]*--- FAIL: ((?:Test|Example|Benchmark|Fuzz)(?![a-z])\S*)(?: \(\d+(?:\.\d+)?s\))?[ \t]*$/;
 export const rules = [
   rule('npm-peer', /ERESOLVE|unable to resolve dependency tree/i, 'Dependency versions conflict', 'The package manager could not satisfy the dependency graph. Inspect peer ranges before changing versions.', ['npm explain <package>', 'npm ls --all', 'Align the conflicting versions in package.json; regenerate the lockfile and run tests.'], 'dependencies'),
   rule('npm-lock', /npm ci.{0,512}(?:lock|sync)|package\.json and package-lock\.json.{0,512}sync|EUSAGE.{0,512}npm ci/i, 'Lockfile and manifest disagree', 'npm ci requires a synchronized package-lock.json.', ['Run npm install with the project Node/npm versions, review both manifest and lockfile diffs, then npm ci.'], 'dependencies'),
@@ -31,6 +32,9 @@ export const rules = [
   rule('tls', /CERT_HAS_EXPIRED|SELF_SIGNED_CERT|unable to verify the first certificate/i, 'TLS certificate verification failed', 'The certificate chain, system time or trusted CA configuration is incorrect.', ['Check certificate expiry and system clock.', 'Install the correct trusted CA; keep certificate verification enabled.'], 'network'),
   rule('git-conflict', /CONFLICT \(|Merge conflict in|^<{7} /, 'Unresolved merge conflict', 'Git could not reconcile overlapping changes.', ['git status', 'Resolve conflict markers, review the combined behavior and rerun tests.'], 'git'),
   rule('test-failure', /^(?:FAIL\s|FAILED\s|AssertionError\b)|\bTests:\s+\d+ failed/, 'Test assertion failed', 'Expected and actual behavior differ; a failing test alone does not establish the root cause.', ['Run the reported test in isolation.', 'Inspect the assertion diff and recent code changes.'], 'tests'),
+  rule('go-build', /^((?:[A-Za-z]:)?[^\s:][^:\t]*\.go):([1-9]\d{0,8}):([1-9]\d{0,8}):[ \t]+(?!(?:warning|note|info):)\S/, 'Go build diagnostic', 'Later compiler errors can follow from the first diagnostic.', ['Check the names and types at the reported file, line and column against their declarations.', 'go build <package>'], 'build'),
+  rule('go-test', goTest, 'Go test failed', 'Go reported a failing test or subtest.', ['Review the assertion and the test input at the reported line.', 'go test -run <TestName> -v <package>'], 'tests'),
+  rule('go-panic', /^panic: \S/, 'Go panic', 'A panic interrupted the running goroutine.', ['Inspect the first application frame and the values passed to that call.', 'Reproduce the panic locally with the same input and Go version.'], 'runtime'),
 ];
 const omittedPath = '[path omitted]';
 const privateKeys = new WeakMap();
@@ -87,6 +91,32 @@ function dockerBuildDetails(line, base) {
   }
   return {title: base.title, cause: base.cause, steps: base.steps};
 }
+function goTestLocation(line) {
+  const m = /^[ \t]+((?:[A-Za-z]:)?[^\s:][^:\t]*\.go):([1-9]\d{0,8}):(?:\s|$)/.exec(line);
+  return m && {file: m[1], line: Number(m[2])};
+}
+
+// An ordinary "panic:" message needs Go stack context. A runtime error is
+// recognizable even in a truncated log, but may have no usable source frame.
+function goPanicLocation(lines, i) {
+  let row = i + 1;
+  // A panic during deferred cleanup can add another header to the same dump.
+  while (lines[row]?.startsWith('\tpanic: ')) row++;
+  if (lines[row]?.startsWith('[signal ')) row++;
+  if (lines[row] === '') row++;
+  if (!/^goroutine \d+ \[running(?:,[^\]]*)?\]:$/.test(lines[row]))
+    return lines[i].startsWith('panic: runtime error:') ? null : undefined;
+  // Go prints a function and its location on consecutive lines. Do not
+  // follow "created by" or cross a blank line into a different goroutine.
+  for (let n = row + 1; n < lines.length && lines[n].endsWith(')'); n += 2) {
+    const frame = /^[ \t]+((?:[A-Za-z]:)?[^\s:][^:]*\.go):([1-9]\d{0,8})(?: \+0x[\da-f]+)?$/.exec(lines[n+1]);
+    if (!frame) break;
+    if (!/^(?:testing\.|runtime[./]|panic\()/.test(lines[n]))
+      return {file: frame[1], line: Number(frame[2])};
+  }
+  return null;
+}
+
 export function analyze(input) {
   if (BufferByteLength(input) > MAX_BYTES) throw new Error('Log exceeds 2 MiB; split it before analysis.');
   if (input.includes('\0') || /^\uFEFF?PK(?:\x03\x04|\x05\x06|\x07\x08)/.test(input)) throw new Error('Binary log.');
@@ -100,15 +130,58 @@ export function analyze(input) {
   }
   const lines = sanitize(text).split('\n'), findings = new Map();
   let pythonLocation = null;
+  // In verbose mode the assertion precedes the FAIL line. Parallel subtests
+  // can interleave, so keep their locations by name only while parsing.
+  const goLocations = new Map();
+  let runningTest, goFailure = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    if (line.startsWith('=== ')) {
+      runningTest = /^=== (?:RUN|CONT|NAME)\s+(\S+)/.exec(line)?.[1];
+      if (runningTest && line.startsWith('=== RUN')) goLocations.delete(runningTest);
+    } else if (runningTest) {
+      const frame = goTestLocation(line);
+      if (frame) goLocations.set(runningTest, frame);
+      if (/^\s*--- |^\S/.test(line)) runningTest = undefined;
+    }
+    if (goLocations.size) {
+      const done = /^[ \t]*--- (?:PASS|SKIP): (\S+)/.exec(line);
+      if (done) goLocations.delete(done[1]);
+      if (line === 'PASS' || line === 'FAIL') goLocations.clear();
+    }
     const py = line.match(/File "([^"]+)", line (\d{1,9})\b/);
     if (py) pythonLocation = {file: py[1], line: Number(py[2])};
     if (!line.trim()) pythonLocation = null;
     const loc = line.match(/(?:^|\s)([^\s():]+\.[A-Za-z0-9]+)(?:\((\d{1,9}),(\d{1,9})\)|:(\d{1,9})\b(?::(\d{1,9})\b)?)/);
     for (const r of rules) {
-      if (!r.pattern.test(line)) continue;
-      const location = loc ? {file: loc[1], line: Number(loc[2] || loc[4]), column: Number(loc[3] || loc[5] || 1)} : (r.id.startsWith('python-') ? pythonLocation : null);
+      const match = r.pattern.exec(line);
+      if (!match) continue;
+      let location = loc ? {file: loc[1], line: Number(loc[2] || loc[4]), column: Number(loc[3] || loc[5] || 1)} : (r.id.startsWith('python-') ? pythonLocation : null);
+      if (r.id === 'go-build') {
+        // Accept spaces in paths without treating prose before a bare filename as a path.
+        if (match[1].includes(' ') && !/^\S*[\\/]/.test(match[1]) && !/^# \S+(?: \[\S+\])?$/.test(lines[i-1])) continue;
+        location = {file: match[1], line: Number(match[2]), column: Number(match[3])};
+        goFailure = true;
+      } else if (r.id === 'go-test') {
+        // Both t.Log and t.Error print source lines. Prefer the last one, as in verbose mode.
+        location = goLocations.get(match[1]) || null;
+        for (let j = i + 1; j < lines.length; j++) {
+          const frame = goTestLocation(lines[j]);
+          if (!frame) break;
+          location = frame;
+        }
+        goLocations.delete(match[1]);
+        if (!location && goTest.exec(lines[i+1])?.[1].startsWith(match[1] + '/')) continue;
+        goFailure = true;
+      } else if (r.id === 'go-panic') {
+        location = goPanicLocation(lines, i);
+        if (location === undefined) continue;
+        goFailure = true;
+      } else if (r.id === 'test-failure' && goFailure && /^FAIL\t\S+\s+(?:\d+\.\d+s|\[(?:build|setup) failed\])$/.test(line)) {
+        // Go's final package summary repeats a failure we already located.
+        goFailure = false;
+        continue;
+      }
       const detail = r.id === 'docker-build' ? dockerBuildDetails(line, r) : r;
       const key = findingKey({id:r.id, location});
       const existing = findings.get(key);
