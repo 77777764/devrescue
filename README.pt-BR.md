@@ -27,8 +27,11 @@ O endereço local inclui `/devrescue/`. O CLI raiz usa Node 22 ou superior:
 
 ```sh
 node bin/devrescue.js analyze examples/build.log --markdown
+node bin/devrescue.js analyze examples/build.log --format sarif > findings.sarif
 node bin/devrescue.js doctor .
 ```
+
+O CLI raiz gera o relatório SARIF 2.1.0 localmente. Cada grupo inclui o número de ocorrências e a primeira linha do log. Alguns leitores ocultam resultados sem um caminho relativo e uma linha de código válidos. Revise os caminhos antes de compartilhar o arquivo.
 
 ## Publicação
 
