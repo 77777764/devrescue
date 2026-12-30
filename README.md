@@ -91,7 +91,7 @@ Create `ci.log` in an earlier step. The action does not download job logs automa
 
 ## GitLab CI and CircleCI
 
-Token-free, zero-install examples that run the same dependency-free CLI are in [examples/gitlab-ci.yml](examples/gitlab-ci.yml) and [examples/circleci.yml](examples/circleci.yml). Copy either file to the repository root under its CI name, capture your log as shown, and review the sanitized Markdown report. Suggested commands are printed for review and never executed.
+Token-free, zero-install examples that run the same dependency-free CLI are in [examples/gitlab-ci.yml](examples/gitlab-ci.yml), [examples/circleci.yml](examples/circleci.yml), [examples/azure-pipelines.yml](examples/azure-pipelines.yml) and [examples/bitbucket-pipelines.yml](examples/bitbucket-pipelines.yml). Copy any of them to the repository root under its CI name, capture your log as shown, and review the sanitized Markdown report. Suggested commands are printed for review and never executed.
 
 ## Validation
 
