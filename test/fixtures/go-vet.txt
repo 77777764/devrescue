@@ -1,0 +1,23 @@
+# example.invalid/fixtures/broken
+broken/separate.go:3:14: undefined: unknownValue
+# example.invalid/fixtures/exposed_test
+# [example.invalid/fixtures/exposed_test]
+exposed/counter_test.go:6:10: (*testing.common).Logf format %d has arg "wrong" of wrong type string
+# example.invalid/fixtures/consumer_test
+# [example.invalid/fixtures/consumer_test]
+consumer_test/other_test.go:6:10: (*testing.common).Logf format %d has arg "bad" of wrong type string
+# example.invalid/fixtures/suite
+# [example.invalid/fixtures/suite]
+suite/details_test.go:6:10: (*testing.common).Logf format %d has arg "invalid" of wrong type string
+ok  	example.invalid/fixtures/ready	0.008s
+FAIL	example.invalid/fixtures/consumer [build failed]
+FAIL	example.invalid/fixtures/consumer_test [build failed]
+FAIL	example.invalid/fixtures/exposed [build failed]
+FAIL	example.invalid/fixtures/suite [build failed]
+--- FAIL: TestNames (0.00s)
+    --- FAIL: TestNames/weekday (0.00s)
+        --- FAIL: TestNames/weekday/weekend (0.00s)
+            counting_test.go:8: not a weekday
+FAIL
+FAIL	example.invalid/fixtures/nested	0.001s
+FAIL

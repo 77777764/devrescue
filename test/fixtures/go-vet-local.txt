@@ -1,0 +1,6 @@
+# example.invalid/fixtures/externalcase_test
+# [example.invalid/fixtures/externalcase_test]
+./another_test.go:6:10: (*testing.common).Logf format %d has arg "bad" of wrong type string
+./value_test.go:6:10: (*testing.common).Logf format %d has arg "wrong" of wrong type string
+FAIL	example.invalid/fixtures/externalcase [build failed]
+FAIL

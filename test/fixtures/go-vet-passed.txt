@@ -1,0 +1,5 @@
+=== RUN   TestDetails
+    details_test.go:6: %!d(string=invalid)
+--- PASS: TestDetails (0.00s)
+PASS
+ok  	example.invalid/fixtures/suite	0.012s
