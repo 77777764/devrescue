@@ -1,0 +1,14 @@
+[INFO] --- maven-compiler-plugin:3.13.0:compile (default-compile) @ shop ---
+[WARNING] /home/runner/work/shop/src/main/java/com/shop/Cart.java:[3,8] java.util.Date in java.util has been deprecated
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD SUCCESS
+[INFO] ------------------------------------------------------------------------
+> Task :app:compileKotlin
+w: file:///home/runner/work/shop/app/src/main/kotlin/com/shop/Order.kt:4:5 Parameter 'unused' is never used
+> Task :core:compileJava
+/home/runner/work/shop/core/src/main/java/com/shop/Stock.java:12: warning: [deprecation] Date(int,int,int) in Date has been deprecated
+1 warning
+
+BUILD SUCCESSFUL in 6s
+7 actionable tasks: 7 executed
+info: docs mention "FAILURE: Build failed with an exception." as an example

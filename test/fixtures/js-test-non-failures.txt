@@ -1,0 +1,36 @@
+> shop@1.0.0 test
+> jest --ci
+
+PASS src/cart.test.js
+  cart
+    ✓ starts empty (2 ms)
+    ✓ adds items (1 ms)
+    ○ skipped handles discounts
+
+  console.log
+    debug total 3
+
+      at Object.log (src/cart.test.js:11:11)
+
+  ● Console
+
+    console.warn
+      deprecated option
+
+      at warn (src/config.js:8:13)
+
+Test Suites: 1 passed, 1 total
+Tests:       1 skipped, 2 passed, 3 total
+Time:        0.804 s
+
+ RUN  v2.1.8 /home/runner/work/shop
+
+ ✓ src/cart.test.ts (3 tests | 1 skipped) 4ms
+   ✓ cart > starts empty
+   ✓ cart > adds items
+   ↓ cart > handles discounts
+
+ Test Files  1 passed (1)
+      Tests  2 passed | 1 skipped (3)
+   Duration  310ms
+info: the FAIL  label is printed by Vitest for failing tests

@@ -1,0 +1,51 @@
+vite v5.4.11 building for production...
+transforming...
+✓ 12 modules transformed.
+[vite]: Rollup failed to resolve import "lodash-es" from "/home/runner/work/app/src/main.ts".
+This is most likely unintended because it can break your application at runtime.
+If you do want to externalize this module explicitly add it to
+`build.rollupOptions.external`
+error during build:
+Error: [vite]: Rollup failed to resolve import "lodash-es" from "/home/runner/work/app/src/main.ts".
+This is most likely unintended because it can break your application at runtime.
+If you do want to externalize this module explicitly add it to
+`build.rollupOptions.external`
+    at viteWarn (file:///home/runner/work/app/node_modules/vite/dist/node/chunks/dep-CB_7IfJ-.js:65839:17)
+vite v5.4.11 building for production...
+transforming...
+[vite:esbuild] Transform failed with 1 error:
+/home/runner/work/app/src/App.tsx:12:5: ERROR: Expected ";" but found "count"
+file: /home/runner/work/app/src/App.tsx:12:5
+
+Expected ";" but found "count"
+10 |  export function App() {
+11 |    const [items, setItems] = useState([]);
+12 |    let count total = 0;
+   |        ^
+13 |    return null;
+
+error during build:
+Error: Transform failed with 1 error:
+/home/runner/work/app/src/App.tsx:12:5: ERROR: Expected ";" but found "count"
+    at failureErrorWithLog (/home/runner/work/app/node_modules/esbuild/lib/main.js:1472:15)
+✘ [ERROR] Could not resolve "date-fns"
+
+    src/format.ts:1:23:
+      1 │ import { format } from "date-fns";
+        ╵                        ~~~~~~~~~~
+
+  You can mark the path "date-fns" as external to exclude it from the bundle, which will remove this error and leave the unresolved path in the bundle.
+
+✘ [ERROR] Unexpected "}"
+
+    src/cart.ts:20:0:
+      20 │ }
+         ╵ ^
+
+2 errors
+ERROR in ./src/index.js 3:0-27
+Module not found: Error: Can't resolve './missing' in '/home/runner/work/app/src'
+resolve './missing' in '/home/runner/work/app/src'
+  using description file: /home/runner/work/app/package.json (relative path: ./src)
+
+webpack 5.97.1 compiled with 1 error in 312 ms
