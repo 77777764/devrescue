@@ -1,0 +1,79 @@
+> shop@1.0.0 test
+> jest --ci
+
+PASS src/format.test.js
+FAIL src/cart.test.js
+  cart
+    ✓ starts empty (2 ms)
+    ✕ adds items (4 ms)
+    ✕ rejects negative quantities (1 ms)
+
+  ● cart › adds items
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 3
+    Received: 4
+
+      10 |   const cart = createCart();
+      11 |   cart.add(1); cart.add(2);
+    > 12 |   expect(cart.total()).toBe(3);
+         |                        ^
+      13 | });
+
+      at Object.toBe (src/cart.test.js:12:24)
+
+  ● cart › rejects negative quantities
+
+    TypeError: Cannot read properties of undefined (reading 'qty')
+
+      3 | export function add(cart, item) {
+    > 4 |   return cart.items.push(item.qty);
+        |                               ^
+
+      at add (src/cart.js:4:31)
+      at Object.<anonymous> (src/cart.test.js:20:5)
+
+  console.log
+    debug total 4
+
+      at Object.log (src/cart.test.js:11:11)
+
+FAIL src/broken.test.js
+  ● Test suite failed to run
+
+    Cannot find module './missing-helper' from 'src/broken.test.js'
+
+      at Resolver._throwModNotFoundError (node_modules/jest-resolve/build/resolver.js:427:11)
+
+Summary of all failing tests
+FAIL src/cart.test.js
+  ● cart › adds items
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 3
+    Received: 4
+
+      at Object.toBe (src/cart.test.js:12:24)
+
+  ● cart › rejects negative quantities
+
+    TypeError: Cannot read properties of undefined (reading 'qty')
+
+      at add (src/cart.js:4:31)
+      at Object.<anonymous> (src/cart.test.js:20:5)
+
+FAIL src/broken.test.js
+  ● Test suite failed to run
+
+    Cannot find module './missing-helper' from 'src/broken.test.js'
+
+      at Resolver._throwModNotFoundError (node_modules/jest-resolve/build/resolver.js:427:11)
+
+
+Test Suites: 2 failed, 1 passed, 3 total
+Tests:       2 failed, 4 passed, 6 total
+Snapshots:   0 total
+Time:        1.204 s
+Ran all test suites.

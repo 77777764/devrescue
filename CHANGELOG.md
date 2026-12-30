@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Report each Jest (`● suite › test`) and Vitest (` FAIL  file > test`) failure, and each test file that failed to run, at the first application frame of its block. Jest's `Summary of all failing tests` repeat is not counted again, and the generic test finding is not added for lines these findings cover (#24).
 - Extract and group Terraform (`plan` / `apply` / `validate`) box-drawing and plain `Error:` diagnostic blocks by `.tf` file and line without leaking block details (#27).
 - Report Rust compiler errors at rustc's `-->` location, including `--error-format=short`, with the error code or denied Clippy lint in the title and an `--explain` step, and Rust panics at the reported file and line. Duplicates at one location are grouped (#9).
 - Report C# compiler errors (`File.cs(line,col): error CSxxxx`) with the code in the title, without counting MSBuild's `Build FAILED.` summary twice, and `dotnet test` failures at the first stack frame with a source location (#26).

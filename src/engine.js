@@ -24,6 +24,12 @@ const pytestFailed = /^FAILED\s+((?:[A-Za-z]:)?[^\s:][^:]*\.py)::(.+?)(?: - .*)?
 const pytestHeader = /^_{3,} (\S(?:.*\S)?) _{3,}$/;
 const pytestFrame = /^((?:[A-Za-z]:)?[^\s:][^:]*\.py):([1-9]\d{0,8}): ?(?:in \S+|[A-Za-z_][\w.]*)?[ \t]*$/;
 const goFrame = /^[ \t]+((?:[A-Za-z]:)?[^\s:][^:]*\.go):([1-9]\d{0,8})(?: \+0x[\da-f]+)?$/;
+// Jest prints a "● suite › test" block per failure; Vitest prints " FAIL  file > suite > test"
+// or, for a file that failed to load, " FAIL  file [ file ]".
+const jsTestFailure = /^\s{1,8}● (?!Console$)\S|^ ?FAIL {1,2}\S+(?: > .*\S| \[ .*\S \])$/;
+const jsTestEnd = /^\s{1,8}● |^(?:FAIL|PASS)\s|^ ?FAIL {1,2}\S|^Test Suites:|^ Test Files |^\s*⎯{3,}|^Summary of all failing tests$/;
+const jestFrame = /^\s+at (?:.*? \()?((?:[A-Za-z]:)?[^\s():]+):([1-9]\d{0,8}):(\d{1,9})\)?$/;
+const vitestFrame = /^\s*❯ (?:\S+ )?((?:[A-Za-z]:)?[^\s:]+):([1-9]\d{0,8}):(\d{1,9})$/;
 // Terraform 0.15+ / OpenTofu prints box-drawing "│ Error:" blocks; older or
 // stripped logs use plain "Error:" followed by "on <file>.tf line <N>".
 const terraformError = /^[ \t]*(?:│[ \t]*)?Error:[ \t]+\S/;
@@ -77,6 +83,7 @@ export const rules = [
   rule('rust-panic', rustPanic, 'Rust panic', 'A Rust thread panicked at the reported location; under cargo test, the test running on that thread failed.', ['Rerun with RUST_BACKTRACE=1 to print the call stack, for example RUST_BACKTRACE=1 cargo test <test_name>.', 'Inspect the values used at the reported line.'], 'runtime'),
   rule('dotnet-compiler', csharpError, 'C# compilation failed', 'The C# compiler rejected the code at the reported location. Later errors can follow from the first one.', ['dotnet build', 'Fix the first error at the reported location, then rebuild.'], 'build'),
   rule('dotnet-test', dotnetFailed, '.NET test failed', 'dotnet test reported a failing test. The linked line is the first stack frame with a source location, where the test stopped; it is not necessarily the root cause.', ['Rerun only the failing test, for example dotnet test --filter "FullyQualifiedName~<TestName>".', 'Inspect the values at the linked line and recent changes to the code under test.'], 'tests'),
+  rule('js-test-failure', jsTestFailure, 'JavaScript test failed', 'Jest or Vitest reported a failing test. The linked line is the first application frame of the failure, where it stopped; it is not necessarily the root cause.', ['Rerun only the failing test file and inspect the assertion at the linked line.', 'Compare the linked code with recent changes to the code under test.'], 'tests'),
 ];
 const omittedPath = '[path omitted]';
 const privateKeys = new WeakMap();
@@ -133,6 +140,32 @@ function dockerBuildDetails(line, base) {
     };
   }
   return {title: base.title, cause: base.cause, steps: base.steps};
+}
+// The first application frame of the block: skip node_modules and Node internals.
+function jsTestLocation(lines, i, vitest) {
+  for (let j = i + 1; j < lines.length && j <= i + 200 && !jsTestEnd.test(lines[j]); j++) {
+    const frame = /:\d{1,9}:\d{1,9}\)?$/.test(lines[j]) && (vitest ? vitestFrame : jestFrame).exec(lines[j]);
+    if (frame && !/(?:^|[\\/])node_modules[\\/]|^node:|^internal[\\/]/.test(frame[1]))
+      return {file: frame[1], line: Number(frame[2]), column: Number(frame[3])};
+  }
+  return null;
+}
+function jsTestDetails(line, vitest, base) {
+  const tool = vitest ? 'Vitest' : 'Jest';
+  const suite = vitest ? / \[ .*\S \]$/.test(line) : /● Test suite failed to run$/.test(line);
+  return {
+    title: suite ? `${tool} test file failed to run` : `${tool} test failed`,
+    cause: base.cause,
+    steps: [vitest ? 'npx vitest run <test file> -t "<test name>"' : 'npx jest <test file> -t "<test name>"', ...base.steps],
+  };
+}
+// Jest prints a FAIL line per file before its "●" blocks.
+function jestFileHasBlocks(lines, i) {
+  for (let j = i + 1; j < lines.length && j <= i + 400; j++) {
+    if (/^\s{1,8}● (?!Console$)\S/.test(lines[j])) return true;
+    if (/^(?:FAIL|PASS)\s|^Test Suites:/.test(lines[j])) return false;
+  }
+  return false;
 }
 function goTestLocation(line) {
   const m = /^[ \t]+((?:[A-Za-z]:)?[^\s:][^:\t]*\.go):([1-9]\d{0,8}):(?:\s|$)/.exec(line);
@@ -246,10 +279,14 @@ export function analyze(input) {
   let pytestSection = null;
   // MSBuild repeats each error between "Build FAILED." and "N Error(s)".
   let msbuildSummary = false;
+  // Inside a Jest or Vitest failure block; Jest repeats every block in its summary.
+  let jsTestBlock = false, jestSummary = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (line === 'Build FAILED.') msbuildSummary = true;
     else if (/^\s*\d+ Error\(s\)$/.test(line)) msbuildSummary = false;
+    if (jsTestEnd.test(line)) jsTestBlock = false;
+    if (line === 'Summary of all failing tests') jestSummary = true;
     if (line.startsWith('=== ')) {
       runningTest = /^=== (?:RUN|CONT|NAME)\s+(\S+)/.exec(line)?.[1];
       if (runningTest && line.startsWith('=== RUN')) goLocations.delete(runningTest);
@@ -345,8 +382,15 @@ export function analyze(input) {
       } else if (r.id === 'terraform') {
         location = terraformErrorLocation(lines, i);
         if (location === undefined) continue;
+      } else if (r.id === 'js-test-failure') {
+        const vitest = !line.includes('●');
+        location = jsTestLocation(lines, i, vitest);
+        jsTestBlock = true;
       } else if (r.id === 'test-failure') {
         if (pytestFailed.test(line)) continue;
+        // Jest and Vitest failures are reported per test, with a location.
+        if (jsTestBlock || (/^FAIL\s/.test(line) && jestFileHasBlocks(lines, i))) continue;
+        if (/\bTests:\s+\d+ failed/.test(line) && [...findings.values()].some(f => f.id === 'js-test-failure')) continue;
         const buildSummary = /^FAIL\t(\S+)\s+\[build failed\]$/.exec(line);
         if (buildSummary) {
           const pkg = buildSummary[1];
@@ -363,11 +407,14 @@ export function analyze(input) {
       }
       const detail = r.id === 'docker-build' ? dockerBuildDetails(line, r)
         : r.id === 'rust-compiler' ? rustDetails(lines, i, match[1] || match[5], r)
-        : r.id === 'dotnet-compiler' ? {...r, title: `C# compiler error ${match[4]}`} : r;
+        : r.id === 'dotnet-compiler' ? {...r, title: `C# compiler error ${match[4]}`}
+        : r.id === 'js-test-failure' ? jsTestDetails(line, !line.includes('●'), r) : r;
       // GCC and Clang report the same missing include from different translation units.
       const header = cpp && cpp[4].match(/^(?:'([^']+)' file not found|(.+): No such file or directory)$/);
       const key = header ? JSON.stringify([r.id, 'include', header[1] || header[2]]) : findingKey({id:r.id, location});
       const existing = findings.get(key);
+      // Everything after Jest's "Summary of all failing tests" repeats earlier output.
+      if (existing && jestSummary) continue;
       if (existing) {
         existing.occurrences++;
         if (r.id === 'docker-build' && detail.title !== r.title && existing.title === r.title) {

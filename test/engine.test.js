@@ -30,6 +30,7 @@ test('all supported rule families have executable fixtures',()=>{
  samples.push('main.go:4:9: undefined: value', '--- FAIL: TestTotal', 'panic: runtime error: index out of range', '│ Error: Missing required argument');
  samples.push('error[E0308]: mismatched types\n --> src/main.rs:4:18', "thread 'main' panicked at src/main.rs:2:5:");
  samples.push('Program.cs(5,31): error CS1002: ; expected', '  Failed App.Tests.Total [1 ms]');
+ samples.push('  ● cart › adds items');
  assert.equal(samples.length,rules.length);samples.forEach((s,i)=>assert.ok(analyze(s).findings.some(f=>f.id===rules[i].id),rules[i].id));
 });
 test('unknown logs are not claimed healthy and oversized logs fail',()=>{
@@ -681,5 +682,55 @@ test('.NET patterns stay linear on long lines', () => {
   analyze('a'.repeat(16000) + '.cs(1,1): error CS1002: x');
   analyze('a('.repeat(8000));
   analyze('  Failed x' + ' [1'.repeat(5000));
+  assert.ok(performance.now() - start < 2000);
+});
+
+test('Jest failures are reported per test at the first application frame, once', () => {
+  const log = readFileSync(resolve('test/fixtures/jest-failures.txt'), 'utf8');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.title, f.location, f.occurrences]), [
+    ['js-test-failure', 'Jest test failed', {file:'src/cart.test.js', line:12, column:24}, 1],
+    ['js-test-failure', 'Jest test failed', {file:'src/cart.js', line:4, column:31}, 1],
+    ['js-test-failure', 'Jest test file failed to run', null, 1],
+    ['js-module', 'Module cannot be resolved', null, 1],
+  ]);
+  assert.equal(report.findings[0].category, 'tests');
+  assert.match(report.findings[0].steps[0], /^npx jest <test file> -t "<test name>"$/);
+  const output = cli(['analyze','-','--format','sarif','--fail-on-findings'], log);
+  assert.equal(output.status, 1);
+  assert.doesNotMatch(output.stdout + JSON.stringify(report) + markdown(report),
+    /adds items|negative quantities|Received: 4|reading 'qty'|missing-helper|debug total/);
+});
+
+test('Vitest failures are reported per test, and a file that failed to load once', () => {
+  const log = readFileSync(resolve('test/fixtures/vitest-failures.txt'), 'utf8');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.title, f.location, f.occurrences]), [
+    ['js-test-failure', 'Vitest test file failed to run', null, 1],
+    ['js-test-failure', 'Vitest test failed', {file:'src/cart.test.ts', line:12, column:24}, 1],
+    ['js-test-failure', 'Vitest test failed', {file:'src/cart.ts', line:4, column:31}, 1],
+  ]);
+  assert.match(report.findings[1].steps[0], /^npx vitest run <test file> -t "<test name>"$/);
+  assert.doesNotMatch(JSON.stringify(report) + markdown(report), /adds items|negative quantities|expected 4 to be 3|missing-helper/);
+});
+
+test('a Jest FAIL line or summary without failure blocks keeps the generic test finding', () => {
+  assert.deepEqual(analyze('FAIL src/cart.test.js\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 1 total').findings
+    .map(f => [f.id, f.occurrences]), [['test-failure', 2]]);
+  assert.deepEqual(analyze('AssertionError: expected 4 to be 3').findings.map(f => f.id), ['test-failure']);
+});
+
+test('passing Jest and Vitest runs, console blocks and skipped tests report nothing', () => {
+  const report = analyze(readFileSync(resolve('test/fixtures/js-test-non-failures.txt'), 'utf8'));
+  assert.equal(report.recognized, false);
+  assert.deepEqual(report.findings, []);
+});
+
+test('Jest and Vitest patterns stay linear on long lines', () => {
+  const start = performance.now();
+  analyze(['  ● a', '    at ' + 'f ('.repeat(5000) + 'x.js:1:1)'].join('\n'));
+  analyze(['  ● a', '    at ' + 'f ('.repeat(5000)].join('\n'));
+  analyze(' FAIL  a' + ' > b'.repeat(4000));
+  analyze([' FAIL  a > b', ' ❯ ' + 'x '.repeat(8000) + 'y.ts:1:1'].join('\n'));
   assert.ok(performance.now() - start < 2000);
 });
