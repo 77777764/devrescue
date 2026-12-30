@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {analyze,sanitize,compare,markdown,junit,MAX_BYTES,rules} from '../src/engine.js';
+import {analyze,sanitize,redact,compare,markdown,junit,MAX_BYTES,rules} from '../src/engine.js';
 test('deduplicates exact compiler locations, keeps independent locations',()=>{
  const r=analyze('src/api.ts(45,7): error TS2322: mismatch\nsrc/api.ts(45,7): error TS2322: mismatch\nsrc/api.ts:46:2 error TS2322: mismatch');
  assert.equal(r.findings.length,2);assert.equal(r.findings[0].occurrences,2);assert.deepEqual(r.findings[0].location,{file:'src/api.ts',line:45,column:7});
@@ -13,6 +13,128 @@ test('secrets are removed before diagnostics and exports',()=>{
  const raw='password="super-secret"\nAuthorization: Bearer abc123\npostgresql://admin:pass@private/db\nghp_abc123\n\x1b[31mEADDRINUSE\x1b[0m';
  const clean=sanitize(raw);for(const secret of ['super-secret','abc123','admin:pass','\x1b'])assert.ok(!clean.includes(secret));
  assert.equal(analyze(raw).findings[0].id,'port');
+});
+test('redact masks bearer tokens, API keys, passwords and emails with synthetic fixtures',()=>{
+ // The Google-style key ends with a hyphen, followed by '/' or end of string.
+ const google='AIzaSyA1234567890abcdefghijklmnopqrstu-';
+ const raw=[
+  'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.c2lnbmF0dXJl',
+  'proxy header Bearer synthetic-bearer-token',
+  'ghp_1234567890abcdefghijklmnopqrstuvwxyz',
+  'github_pat_1234567890abcdefghijklmnopqrstuvwxyz',
+  'AKIAIOSFODNN7EXAMPLE',
+  'sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz123456',
+  'sk-AbCdEfGhIjKlMnOpQrStUvWx',
+  'sk_live_1234567890abcdef',
+  'sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz123456-/app',
+  'AIzaSyA1234567890abcdefghijklmnopqrstuv',
+  'key ending with a hyphen '+google,
+  'path src/'+google+'/app.ts',
+  'path src/cache-'+google+'/app.ts',
+  'proj src/cache-sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz123456/app.ts',
+  'xoxb-123456789012-abcdefghijkl',
+  'xoxb-123456789012-abcdefghijkl-/app',
+  'src/cache-xoxb-123456789012-abcdefghijkl/app.go',
+  'npm_1234567890abcdefghijklmnopqrstuvwxyz',
+  'api_key=synthetic-api-value',
+  'password: "synthetic-password"',
+  'postgres://admin:synthetic-db-pass@db.internal/app',
+  '--password synthetic-cli-token',
+  'reach alice@example.com or bob.smith+ops@sub.example.co.uk',
+ ].join('\n');
+ const masked=redact(raw);
+ for(const secret of [
+  'eyJhbGciOi','synthetic-bearer-token','ghp_1234567890','github_pat_1234567890','AKIAIOSFODNN7EXAMPLE',
+  'sk-proj-AbCd','sk-AbCdEfGhIjKlMnOpQrStUvWx','sk_live_1234567890','AIzaSyA','xoxb-123456789012',
+  'npm_1234567890','synthetic-api-value','synthetic-password','synthetic-db-pass','synthetic-cli-token',
+  'alice@example.com','bob.smith+ops@sub.example.co.uk','admin:synthetic-db-pass',google,
+ ]) assert.ok(!masked.includes(secret),secret);
+ assert.match(masked,/path src\/\[REDACTED_API_KEY\]\/app\.ts/);
+ assert.match(masked,/path src\/cache-\[REDACTED_API_KEY\]\/app\.ts/);
+ assert.match(masked,/proj src\/cache-\[REDACTED_API_KEY\]\/app\.ts/);
+ assert.match(masked,/^src\/cache-\[REDACTED_API_KEY\]\/app\.go$/m);
+ assert.match(masked,/^\[REDACTED_API_KEY\]\/app$/m);
+ assert.match(masked,/Authorization: \[REDACTED\]/);
+ assert.match(masked,/Bearer \[REDACTED_TOKEN\]/);
+ assert.match(masked,/api_key=\[REDACTED_API_KEY\]/);
+ assert.match(masked,/password: "\[REDACTED_PASSWORD\]"/);
+ assert.match(masked,/postgres:\/\/admin:\[REDACTED_PASSWORD\]@db\.internal\/app/);
+ assert.match(masked,/--password \[REDACTED\]/);
+ assert.equal(redact(masked),masked);
+ assert.deepEqual(redact({note:'mail alice@example.com',count:2,steps:['--password synthetic']}),
+  {note:'mail [REDACTED_EMAIL]',count:2,steps:['--password [REDACTED]']});
+});
+test('redact masks complete quoted password and token values and keeps neighboring fields',()=>{
+ const raw=[
+  '--password "demo value with, punctuation!" --verbose',
+  "--token='another demo; value?' --safe keep-me",
+  '--api-key="multi word key!" --next harmless',
+  'password: "demo value, with punctuation!" trailing=ok',
+  "passwd='single quoted; secret value' after=kept",
+  '"password": "json demo value!", "harmless": "keep-this"',
+  'api_key: "multi word api key!" following=kept',
+  'token="quoted token value" ok=1',
+  'password: "it\'s a demo, value!" after=kept',
+ ].join('\n');
+ const masked=redact(raw);
+ for(const secret of ['demo value','punctuation!','another demo','single quoted','json demo value!','multi word api key!','quoted token value',"it's a demo"])
+  assert.ok(!masked.includes(secret),secret);
+ for(const kept of ['--verbose','--safe keep-me','--next harmless','trailing=ok','after=kept','"harmless": "keep-this"','following=kept','ok=1'])
+  assert.ok(masked.includes(kept),kept);
+ assert.match(masked,/--password "\[REDACTED\]" --verbose/);
+ assert.match(masked,/--token='\[REDACTED\]' --safe keep-me/);
+ assert.match(masked,/--api-key="\[REDACTED\]" --next harmless/);
+ assert.match(masked,/password: "\[REDACTED_PASSWORD\]" trailing=ok/);
+ assert.match(masked,/passwd='\[REDACTED_PASSWORD\]' after=kept/);
+ assert.match(masked,/"password": "\[REDACTED_PASSWORD\]", "harmless": "keep-this"/);
+ assert.match(masked,/api_key: "\[REDACTED_API_KEY\]" following=kept/);
+ assert.match(masked,/token="\[REDACTED\]" ok=1/);
+ assert.match(masked,/password: "\[REDACTED_PASSWORD\]" after=kept/);
+ assert.equal(redact(masked),masked);
+});
+test('redact masks unterminated quoted values and escaped delimiters up to the line boundary',()=>{
+ const raw=[
+  'password: "demosecret',
+  'next=line-kept',
+  "--token 'tokensecret",
+  'safe=ok',
+  '"password": "jsonsecret',
+  'after=kept',
+  'password: "escape \\"quoted\\" value" trailing=ok',
+  '--password "argsecret \\"quoted\\" value" --after kept',
+  'token="backslash \\\\ value" ok=1',
+  'password: "trailing backslash \\',
+  'last=kept',
+ ].join('\n');
+ const masked=redact(raw);
+ for(const secret of ['demosecret','tokensecret','jsonsecret','escape','quoted','argsecret','backslash','trailing backslash'])
+  assert.ok(!masked.includes(secret),secret);
+ for(const kept of ['next=line-kept','safe=ok','after=kept','trailing=ok','--after kept','ok=1','last=kept'])
+  assert.ok(masked.includes(kept),kept);
+ assert.match(masked,/^password: "\[REDACTED_PASSWORD\]\nnext=line-kept$/m);
+ assert.match(masked,/^--token '\[REDACTED\]\nsafe=ok$/m);
+ assert.match(masked,/^"password": "\[REDACTED_PASSWORD\]\nafter=kept$/m);
+ assert.match(masked,/^password: "\[REDACTED_PASSWORD\]" trailing=ok$/m);
+ assert.match(masked,/^--password "\[REDACTED\]" --after kept$/m);
+ assert.match(masked,/^token="\[REDACTED\]" ok=1$/m);
+ assert.match(masked,/^password: "\[REDACTED_PASSWORD\]\nlast=kept$/m);
+ assert.equal(redact(masked),masked);
+});
+test('redact leaves lookalike versions, scoped packages and plain text unchanged',()=>{
+ const safe=[
+  'added 42 packages, npm@10.9.3',
+  'node_modules/@types/node version 22.5.0',
+  'user@localhost and @scope/package',
+  'sk-learn-to-rank-pipeline is not a key',
+  'AKIA is a prefix and sk- is not a key',
+  'password: ',
+  'https://example.com/docs?tab=usage',
+  'sku-1234567890123456789012345',
+  'src/api.ts(45,7): error TS2322: mismatch',
+ ].join('\n');
+ assert.equal(redact(safe),safe);
+ assert.equal(redact(''),'');
+ assert.equal(redact('plain text'),'plain text');
 });
 test('groups missing includes across compilers and keeps other diagnostics separate',()=>{
  const input=readFileSync(new URL('./fixtures/cpp.txt',import.meta.url),'utf8');

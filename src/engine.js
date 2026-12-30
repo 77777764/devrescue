@@ -15,6 +15,64 @@ export function sanitize(value) {
     .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED]')
     .replace(/-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]{0,40}PRIVATE KEY-----|$)/g, '[REDACTED_PRIVATE_KEY]');
 }
+// Extra masking for reports exported with --redact. Unlike sanitize(), this
+// also removes email addresses and API key formats that have no dedicated
+// input rule. Rules are deterministic, offline regexes and keep the key name.
+// Quoted values are masked before unquoted fallbacks, may contain escaped
+// delimiters, and run to the line boundary when the closing delimiter is missing.
+const quotedBody = quote => String.raw`(?:[^${quote}\\\r\n]|\\[^\r\n]|\\(?=\r?\n|$))*`;
+const assignmentQuoted = (names, quote, placeholder) => [
+  [new RegExp(String.raw`\b((?:${names})[ \t]*["']?[ \t]*[:=][ \t]*)${quote}${quotedBody(quote)}${quote}`, 'gi'),
+    `$1${quote}[${placeholder}]${quote}`],
+  [new RegExp(String.raw`\b((?:${names})[ \t]*["']?[ \t]*[:=][ \t]*)${quote}${quotedBody(quote)}(?=\r?\n|$)`, 'gi'),
+    `$1${quote}[${placeholder}]`],
+];
+const argumentQuoted = (names, quote) => [
+  [new RegExp(String.raw`(^|[^\w-])(--?(?:${names})(?:[ \t]+|[ \t]*=[ \t]*))${quote}${quotedBody(quote)}${quote}`, 'gi'),
+    `$1$2${quote}[REDACTED]${quote}`],
+  [new RegExp(String.raw`(^|[^\w-])(--?(?:${names})(?:[ \t]+|[ \t]*=[ \t]*))${quote}${quotedBody(quote)}(?=\r?\n|$)`, 'gi'),
+    `$1$2${quote}[REDACTED]`],
+];
+const assignmentRules = (names, placeholder) => [
+  ...assignmentQuoted(names, '"', placeholder),
+  ...assignmentQuoted(names, "'", placeholder),
+  [new RegExp(String.raw`\b((?:${names})[ \t]*["']?[ \t]*[:=][ \t]*)(?!["'])[^\s"',;]+`, 'gi'), `$1[${placeholder}]`],
+];
+const argumentRules = names => [
+  ...argumentQuoted(names, '"'),
+  ...argumentQuoted(names, "'"),
+  [new RegExp(String.raw`(^|[^\w-])(--?(?:${names})(?:[ \t]+|[ \t]*=[ \t]*))(?!["'])[^\s"']+`, 'gi'), '$1$2[REDACTED]'],
+];
+const redactRules = [
+  [/\b((?:authorization)[ \t]*["']?[ \t]*[:=][ \t]*["']?)[^\r\n]+/gi, '$1[REDACTED]'],
+  [/\b(Bearer[ \t]+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED_TOKEN]'],
+  // Leading boundaries allow separators such as '-' (and start of input);
+  // trailing checks use the token alphabet so hyphen-ending keys still match.
+  [/(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9_]{7,}|github_pat_[A-Za-z0-9_]{16,})(?![A-Za-z0-9_])/g, '[REDACTED_API_KEY]'],
+  [/(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])/g, '[REDACTED_API_KEY]'],
+  [/(?<![A-Za-z0-9_])(?:(?:sk|rk)-(?:proj-|svcacct-|admin-|ant-)[A-Za-z0-9_-]{20,}|(?:sk|rk)-[A-Za-z0-9]{20,})(?![A-Za-z0-9_-])/g, '[REDACTED_API_KEY]'],
+  [/(?<![A-Za-z0-9_])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}(?![A-Za-z0-9])/g, '[REDACTED_API_KEY]'],
+  [/(?<![A-Za-z0-9_])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])/g, '[REDACTED_API_KEY]'],
+  [/(?<![A-Za-z0-9_])xox[baprs]-[0-9A-Za-z-]{10,}(?![A-Za-z0-9-])/g, '[REDACTED_API_KEY]'],
+  [/(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{36}(?![A-Za-z0-9])/g, '[REDACTED_API_KEY]'],
+  [/\b([a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)[^\s/@]+@/gi, '$1[REDACTED_PASSWORD]@'],
+  ...assignmentRules('password|passwd|pwd', 'REDACTED_PASSWORD'),
+  ...assignmentRules('api[_-]?key|apikey|access[_-]?token|auth[_-]?token|client[_-]?secret', 'REDACTED_API_KEY'),
+  ...assignmentRules('secret|token', 'REDACTED'),
+  ...argumentRules('password|passwd|pwd|token|api[-_]?key'),
+  [/\b[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}\b/g, '[REDACTED_EMAIL]'],
+];
+// Accepts a string or a report-like value; object keys are kept, string values are masked.
+export function redact(value) {
+  if (typeof value === 'string') {
+    return redactRules.reduce((text, [pattern, replacement]) => text.replace(pattern, replacement), value);
+  }
+  if (Array.isArray(value)) return value.map(redact);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redact(item)]));
+  }
+  return value;
+}
 const rule = (id, pattern, title, cause, steps, category = 'environment') => ({id, pattern, title, cause, steps, category});
 const compilerError = /^(.{1,512}\.(?:c|cc|cpp|cxx|h|hh|hpp|hxx)):(\d{1,9}):(\d{1,9}): (?:fatal )?error: (.+)$/i;
 const goTest = /^[ \t]*--- FAIL: ((?:Test|Example|Benchmark|Fuzz)(?![a-z])\S*)(?: \(\d+(?:\.\d+)?s\))?[ \t]*$/;

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import {parseArgs} from 'node:util';
 import {readText, appendSummary, writeReport} from '../src/files.js';
-import {analyze,compare,markdown,sarif,junit,limitReport,stripAnsi,MAX_BYTES} from '../src/engine.js';
+import {analyze,compare,markdown,sarif,junit,limitReport,stripAnsi,redact,MAX_BYTES} from '../src/engine.js';
 const args=process.argv.slice(2);
 let command=args.shift();
 // `npm test 2>&1 | devrescue`, `devrescue -` and `devrescue --stdin` are
@@ -12,7 +12,7 @@ else if (command==='-' || command==='--stdin') { args.unshift(command); command=
 const usage=`DevRescue 0.1.0 — local troubleshooting, no paid API
 
 Usage:
-  devrescue analyze [log|-] [--stdin] [--json|--markdown|--format sarif|junit] [--output <file>] [--fail-on-findings] [--top <N>] [--no-color]
+  devrescue analyze [log|-] [--stdin] [--json|--markdown|--format sarif|junit] [--output <file>] [--redact] [--fail-on-findings] [--top <N>] [--no-color]
   devrescue compare <before.log> <after.log> [--no-color]
   devrescue doctor [directory] [--json] [--json-version 1|2] [--no-color]
   devrescue fix [directory] [--json-version 1|2 | --apply ignore-env] [--no-color]
@@ -22,6 +22,7 @@ Pipe a log straight in, no temp file needed:
   npm test 2>&1 | devrescue analyze --stdin
 With no log file, analyze reads piped stdin; '-' and --stdin say so explicitly.
 --output writes the report as UTF-8 to a new file instead of stdout, creating missing parent directories.
+--redact masks bearer tokens, API keys, passwords and email addresses in every exported report format.
 
 UTF-8 text only. 2 MiB, 60,000 lines, 16,384 UTF-16 units per line, 200 findings. Exit 0 success, 1 threshold, 2 invalid input or operation.
 Compare reads original logs. Omitted paths are matched privately.
@@ -66,9 +67,9 @@ try {
     const file = args[0] && !args[0].startsWith('--') ? args.shift() : null;
     const {values, tokens} = parseArgs({args, options: {
       json: {type:'boolean'}, markdown: {type:'boolean'}, format: {type:'string'}, top: {type:'string'},
-      'fail-on-findings': {type:'boolean'}, 'no-color': {type:'boolean'}, stdin: {type:'boolean'}, output: {type:'string'},
+      'fail-on-findings': {type:'boolean'}, 'no-color': {type:'boolean'}, stdin: {type:'boolean'}, output: {type:'string'}, redact: {type:'boolean'},
     }, tokens:true});
-    options(tokens.map(token => token.name), ['json','markdown','format','top','fail-on-findings','no-color','stdin','output']);
+    options(tokens.map(token => token.name), ['json','markdown','format','top','fail-on-findings','no-color','stdin','output','redact']);
     noColor = Boolean(values['no-color']);
     if (values.stdin && file && file !== '-') throw new Error('--stdin conflicts with a log file.');
     if (values.format !== undefined && !['sarif', 'junit'].includes(values.format)) throw new Error('Unknown format.');
@@ -82,7 +83,8 @@ try {
       print(usage);
     } else {
       const full = analyze(log);
-      const report = values.top === undefined ? full : limitReport(full, top);
+      const limited = values.top === undefined ? full : limitReport(full, top);
+      const report = values.redact ? redact(limited) : limited;
       const output = values.format === 'sarif' ? JSON.stringify(sarif(report),null,2)
         : values.format === 'junit' ? junit(report)
         : values.json ? JSON.stringify(report,null,2) : markdown(report);

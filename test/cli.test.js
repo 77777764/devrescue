@@ -35,6 +35,74 @@ test('CLI --top <N> and --top=<N> limit output; invalid values exit 2', () => {
   }
 });
 
+test('--redact masks secrets and emails in text, Markdown, JSON, SARIF, summaries and --output', t => {
+  // The Google-style key ends with '-' so its path boundary is non-word on both sides.
+  const googleKey = 'AIzaSyA1234567890abcdefghijklmnopqrstu-';
+  const log = [
+    `src/alice@example.com/${googleKey}/sk-proj-AbCdEfGhIjKlMnOpQrStUvWx/app.ts(45,7): error TS2322: mismatch`,
+    'src/cache-xoxb-123456789012-abcdefghijkl/app.go:3:4: undefined: x',
+  ].join('\n');
+  const secrets = /alice@example\.com|alice%40example\.com|AIzaSyA1234567890abcdefghijklmnopqrstu-|sk-proj-AbCdEfGhIjKlMnOpQrStUvWx|xoxb-123456789012-abcdefghijkl/;
+  // Without --redact the existing report still contains the fake values.
+  for (const args of [[], ['--markdown'], ['--json'], ['--format', 'sarif']]) {
+    const plain = cli(['analyze', '-', ...args], log).stdout;
+    assert.ok(plain.includes(googleKey), args.join(' '));
+    assert.ok(plain.includes('sk-proj-AbCdEfGhIjKlMnOpQrStUvWx'), args.join(' '));
+    assert.ok(plain.includes('xoxb-123456789012-abcdefghijkl'), args.join(' '));
+  }
+  assert.match(cli(['analyze', '-', '--json'], log).stdout, /alice@example\.com/);
+  // The hyphen before the Slack-style key is the only sensitive value in this path,
+  // so SARIF keeps the location and its URI would expose a missed match.
+  const plainSarif = JSON.parse(cli(['analyze', '-', '--format', 'sarif'], log).stdout).runs[0].results;
+  assert.equal(plainSarif[1].locations[0].physicalLocation.artifactLocation.uri,
+    'src/cache-xoxb-123456789012-abcdefghijkl/app.go');
+  const dir = mkdtempSync(join(tmpdir(), 'devrescue-redact-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const summary = join(dir, 'summary.md');
+  for (const args of [[], ['--markdown'], ['--json'], ['--format', 'sarif']]) {
+    const run = cli(['analyze', '-', '--redact', ...args], log, {GITHUB_STEP_SUMMARY: summary});
+    assert.equal(run.status, 0, run.stderr);
+    assert.doesNotMatch(run.stdout, secrets, args.join(' '));
+    if (args.length === 0 || args.includes('--markdown')) {
+      assert.doesNotMatch(run.stdout, /alice/, args.join(' '));
+      assert.match(run.stdout, /REDACTED&#95;EMAIL/, args.join(' '));
+      assert.match(run.stdout, /REDACTED&#95;API&#95;KEY/, args.join(' '));
+    }
+    if (args.includes('--json')) {
+      assert.deepEqual(JSON.parse(run.stdout).findings.map(f => f.location.file), [
+        'src/[REDACTED_EMAIL]/[REDACTED_API_KEY]/[REDACTED_API_KEY]/app.ts',
+        'src/cache-[REDACTED_API_KEY]/app.go',
+      ]);
+    }
+    if (args.includes('sarif')) {
+      const parsed = JSON.parse(run.stdout);
+      assert.equal(parsed.version, '2.1.0');
+      assert.deepEqual(parsed.runs[0].results.map(r => r.ruleId), ['typescript', 'go-build']);
+    }
+  }
+  const summaryText = readFileSync(summary, 'utf8');
+  assert.doesNotMatch(summaryText, /alice|sk-proj-AbCd|AIzaSyA|xoxb-123456789012/);
+  assert.match(summaryText, /REDACTED&#95;EMAIL/);
+  const out = join(dir, 'reports', 'redacted.json');
+  const written = cli(['analyze', '-', '--redact', '--json', '--output', out], log);
+  assert.equal(written.status, 0, written.stderr);
+  assert.doesNotMatch(readFileSync(out, 'utf8'), secrets);
+  assert.match(readFileSync(out, 'utf8'), /REDACTED_EMAIL/);
+  assert.equal(readFileSync(out, 'utf8'), cli(['analyze', '-', '--redact', '--json'], log).stdout);
+  // Flag combinations and errors match the other format flags.
+  assert.equal(cli(['analyze', '-', '--redact', '--redact'], log).status, 2);
+  assert.equal(cli(['analyze', '-', '--redact', '--json', '--format', 'sarif'], log).status, 2);
+  assert.match(cli(['--help'], '').stdout, /--redact/);
+  // A report without sensitive data is identical with and without --redact.
+  for (const format of [['--json'], ['--markdown'], ['--format', 'sarif'], []]) {
+    assert.equal(
+      cli(['analyze', 'examples/build.log', ...format, '--redact'], undefined).stdout,
+      cli(['analyze', 'examples/build.log', ...format], undefined).stdout,
+      format.join(' '),
+    );
+  }
+});
+
 test('--no-color and NO_COLOR keep output free of ANSI escapes from the input log', () => {
   const colored = '\x1b[31mEADDRINUSE\x1b[0m\n\x1b]8;;https://example.com\x07link\x1b]8;;\x07 ENOSPC\n';
   for (const [args, env] of [
