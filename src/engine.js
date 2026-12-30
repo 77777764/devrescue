@@ -1,7 +1,14 @@
 // Deterministic rules: evidence is observable; causes remain hypotheses.
 export const MAX_BYTES = 2 * 1024 * 1024;
+export function stripAnsi(value) {
+  return String(value)
+    // A truncated terminal title must not consume subsequent log lines.
+    .replace(/\x1b\][^\r\n\x07\x1b]*(?:\x07|\x1b\\)?/g, '')
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/\x1b[@-Z\\-_]/g, '');
+}
 export function sanitize(value) {
-  return String(value).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+  return stripAnsi(value)
     .replace(/(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?):\/\/[^\s"'<>]+/gi, '[REDACTED_DATABASE_URL]')
     .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|AKIA[A-Z0-9]{16}|sk_(?:live|test)_[A-Za-z0-9]+)\b/g, '[REDACTED_TOKEN]')
     .replace(/((?:password|passwd|pwd|secret|token|api[_-]?key|authorization)[ \t]*(?:["'][ \t]*)?[:=][ \t]*)[^\r\n]+/gi, '$1[REDACTED]')
