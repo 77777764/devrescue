@@ -1,0 +1,38 @@
+╷
+│ Error: Missing required argument
+│
+│   on main.tf line 12, in resource "aws_s3_bucket" "private_logs":
+│   12: resource "aws_s3_bucket" "private_logs" {
+│
+│ The argument "bucket" is required, but no definition was found.
+╵
+╷
+│ Error: Missing required argument
+│
+│   on main.tf line 12, in resource "aws_s3_bucket" "private_logs":
+│   12: resource "aws_s3_bucket" "private_logs" {
+│
+│ The argument "bucket" is required, but no definition was found.
+╵
+╷
+│ Error: Invalid CIDR block
+│
+│   on modules/network/main.tf line 27, in resource "aws_subnet" "internal_subnet":
+│   27:   cidr_block = "10.0.999.0/24"
+│
+│ "10.0.999.0/24" is not a valid CIDR block.
+╵
+╷
+│ Error: Error acquiring the state lock
+│
+│ Lock Info:
+│   ID:        synthetic-lock-id
+│   Operation: OperationTypeApply
+╵
+
+Error: Missing required variable value
+
+  on variables.tf line 5, in variable "deploy_region":
+   5: variable "deploy_region" {
+
+No value for required variable "deploy_region" was provided.

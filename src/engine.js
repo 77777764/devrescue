@@ -24,6 +24,11 @@ const pytestFailed = /^FAILED\s+((?:[A-Za-z]:)?[^\s:][^:]*\.py)::(.+?)(?: - .*)?
 const pytestHeader = /^_{3,} (\S(?:.*\S)?) _{3,}$/;
 const pytestFrame = /^((?:[A-Za-z]:)?[^\s:][^:]*\.py):([1-9]\d{0,8}): ?(?:in \S+|[A-Za-z_][\w.]*)?[ \t]*$/;
 const goFrame = /^[ \t]+((?:[A-Za-z]:)?[^\s:][^:]*\.go):([1-9]\d{0,8})(?: \+0x[\da-f]+)?$/;
+// Terraform 0.15+ / OpenTofu prints box-drawing "│ Error:" blocks; older or
+// stripped logs use plain "Error:" followed by "on <file>.tf line <N>".
+const terraformError = /^[ \t]*(?:│[ \t]*)?Error:[ \t]+\S/;
+const terraformBoxError = /^[ \t]*│[ \t]*Error:[ \t]+\S/;
+const terraformLocation = /^[ \t]*│?[ \t]+on[ \t]+((?:[A-Za-z]:)?[^\s,][^,\r\n]*?\.(?:tf|tf\.json|tfvars(?:\.json)?))[ \t]+line[ \t]+([1-9]\d{0,8})(?:,[ \t]+in[ \t]+.*|:[ \t]*|[ \t]*)$/;
 export const rules = [
   rule('npm-peer', /\bERESOLVE\b|unable to resolve dependency tree/i, 'Dependency versions conflict', 'The package manager could not satisfy the dependency graph. Inspect peer ranges before changing versions.', ['npm --version', 'npm ls --all', 'git diff -- package.json package-lock.json'], 'dependencies'),
   rule('pnpm-lock', /\bERR_PNPM_OUTDATED_LOCKFILE\b/, 'pnpm lockfile is out of date', 'A frozen install requires pnpm-lock.yaml to match the workspace manifests.', ['pnpm --version', 'git diff -- package.json pnpm-lock.yaml'], 'dependencies'),
@@ -53,6 +58,7 @@ export const rules = [
   rule('go-build', /^((?:[A-Za-z]:)?[^\s:][^:\t]*\.go):([1-9]\d{0,8}):([1-9]\d{0,8}):[ \t]+(?!(?:warning|note|info):)\S/, 'Go build diagnostic', 'Later compiler errors can follow from the first diagnostic.', ['Check the names and types at the reported file, line and column against their declarations.', 'go build <package>'], 'build'),
   rule('go-test', goTest, 'Go test failed', 'Go reported a failing test or subtest.', ['Review the assertion and the test input at the reported line.', 'go test -run <TestName> -v <package>'], 'tests'),
   rule('go-panic', /^panic: \S/, 'Go panic', 'A panic interrupted the running goroutine.', ['Inspect the first application frame and the values passed to that call.', 'Reproduce the panic locally with the same input and Go version.'], 'runtime'),
+  rule('terraform', terraformError, 'Terraform command failed', 'Terraform reported a configuration, plan, apply or provider error. The linked line points to the reported .tf block when present.', ['terraform validate', 'Inspect the reported .tf file and line, then rerun terraform plan before applying changes.'], 'infrastructure'),
 ];
 const omittedPath = '[path omitted]';
 const privateKeys = new WeakMap();
@@ -134,6 +140,26 @@ function goPanicLocation(lines, i) {
       return {file: frame[1], line: Number(frame[2])};
   }
   return null;
+}
+
+// Box-drawing "│ Error:" is unambiguously Terraform/OpenTofu, even without a
+// source line (for example backend or state-lock errors). Plain "Error:" needs
+// a Terraform "on <file>.tf line <N>" line nearby so generic errors do not match.
+function terraformErrorLocation(lines, i) {
+  const boxed = terraformBoxError.test(lines[i]);
+  const limit = Math.min(lines.length, i + (boxed ? 13 : 7));
+  for (let j = i + 1; j < limit; j++) {
+    const row = lines[j];
+    if (boxed) {
+      if (/^[ \t]*[╵╷]/.test(row) || /^[ \t]*│[ \t]*(?:Error|Warning):[ \t]/.test(row)) break;
+      if (!/^[ \t]*│/.test(row) && row.trim() !== '') break;
+    } else {
+      if (/^[ \t]*(?:Error|Warning):[ \t]/.test(row)) break;
+    }
+    const match = terraformLocation.exec(row);
+    if (match) return {file: match[1], line: Number(match[2])};
+  }
+  return boxed ? null : undefined;
 }
 
 // Only skip a timed summary directly after the corresponding test output.
@@ -254,6 +280,9 @@ export function analyze(input) {
         const name = match[2].replace(/::/g, '.');
         const section = pytestSections.get(match[1] + '\0' + name) ?? pytestSections.get(name);
         location = section?.location ?? null;
+      } else if (r.id === 'terraform') {
+        location = terraformErrorLocation(lines, i);
+        if (location === undefined) continue;
       } else if (r.id === 'test-failure') {
         if (pytestFailed.test(line)) continue;
         const buildSummary = /^FAIL\t(\S+)\s+\[build failed\]$/.exec(line);

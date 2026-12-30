@@ -1,0 +1,17 @@
+Success! The configuration is valid.
+
+No changes. Your infrastructure matches the configuration.
+
+  on main.tf line 14, in resource "aws_instance" "web":
+
+╷
+│ Warning: Argument is deprecated
+│
+│   on main.tf line 9, in resource "aws_s3_bucket" "demo":
+│    9:   acl = "private"
+│
+│ Use the aws_s3_bucket_acl resource instead.
+╵
+
+Error: something went wrong in an unrelated CLI tool
+Run with --debug for more information.
