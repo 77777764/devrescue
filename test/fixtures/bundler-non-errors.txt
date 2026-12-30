@@ -1,0 +1,21 @@
+vite v5.4.11 building for production...
+transforming...
+✓ 42 modules transformed.
+rendering chunks...
+dist/index.html                  0.46 kB │ gzip:  0.30 kB
+dist/assets/index-DiwrgTda.css   1.39 kB │ gzip:  0.72 kB
+dist/assets/index-C3XsU0m6.js  143.36 kB │ gzip: 46.10 kB
+✓ built in 1.20s
+▲ [WARNING] Comparison using the "==" operator here can be dangerous [eqeqeq]
+
+    src/legacy.js:4:8:
+      4 │ if (a == null) {}
+        ╵         ~~
+
+  dist/out.js  1.2kb
+
+⚡ Done in 12ms
+WARNING in ./src/index.js 7:2-14
+export 'unused' (imported as 'unused') was not found in './lib' (possible exports: used)
+webpack 5.97.1 compiled with 1 warning in 812 ms
+info: the docs explain "Rollup failed to resolve import" errors.

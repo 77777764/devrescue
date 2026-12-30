@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Recognize unresolved imports from Vite (`[vite]: Rollup failed to resolve import`) and esbuild (`✘ [ERROR] Could not resolve`) as `js-module`, locate them and webpack's `Module not found` at esbuild's location line or webpack's `ERROR in` header, and report other esbuild errors, including Vite's esbuild transform, as `esbuild-error`. Columns are 1-based, and Vite's repeat after `error during build:` is not counted again (#28).
 - Report each pytest failure from the short test summary, located at the last traceback frame of its FAILURES section (default and `--tb=short`), without duplicating it as a generic test failure (#11).
 
 ## 0.1.0

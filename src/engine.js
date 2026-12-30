@@ -24,13 +24,19 @@ const pytestFailed = /^FAILED\s+((?:[A-Za-z]:)?[^\s:][^:]*\.py)::(.+?)(?: - .*)?
 const pytestHeader = /^_{3,} (\S(?:.*\S)?) _{3,}$/;
 const pytestFrame = /^((?:[A-Za-z]:)?[^\s:][^:]*\.py):([1-9]\d{0,8}): ?(?:in \S+|[A-Za-z_][\w.]*)?[ \t]*$/;
 const goFrame = /^[ \t]+((?:[A-Za-z]:)?[^\s:][^:]*\.go):([1-9]\d{0,8})(?: \+0x[\da-f]+)?$/;
+// esbuild prints "✘ [ERROR] message" (X without Unicode), then an indented
+// "file:line:col:" line; Vite's esbuild transform prints "file:line:col: ERROR: message".
+const esbuildError = /^\s*(?:✘|X) \[ERROR\] (?!Could not resolve\b)\S|^((?:[A-Za-z]:)?[^\s:][^:\n]*\.(?:[cm]?[jt]sx?|vue|svelte|css|scss|sass|less)):([1-9]\d{0,8}):(\d{1,9}): ERROR: \S/;
+const esbuildLocation = /^\s+((?:[A-Za-z]:)?[^\s:][^:\n]*):([1-9]\d{0,8}):(\d{1,9}):$/;
+// webpack names the module and its position above "Module not found".
+const webpackHeader = /^ERROR in (\S+) ([1-9]\d{0,8}):(\d{1,9})(?:-\d{1,9})?$/;
 export const rules = [
   rule('npm-peer', /\bERESOLVE\b|unable to resolve dependency tree/i, 'Dependency versions conflict', 'The package manager could not satisfy the dependency graph. Inspect peer ranges before changing versions.', ['npm --version', 'npm ls --all', 'git diff -- package.json package-lock.json'], 'dependencies'),
   rule('pnpm-lock', /\bERR_PNPM_OUTDATED_LOCKFILE\b/, 'pnpm lockfile is out of date', 'A frozen install requires pnpm-lock.yaml to match the workspace manifests.', ['pnpm --version', 'git diff -- package.json pnpm-lock.yaml'], 'dependencies'),
   rule('yarn-lock', /\bYN0028:\s*(?:│\s*)?The lockfile would have been modified\b/i, 'Yarn would modify the lockfile', 'An immutable install would change yarn.lock. Check the Yarn version and manifest changes.', ['yarn --version', 'git diff -- package.json yarn.lock'], 'dependencies'),
   rule('npm-lock', /npm ci.{0,512}(?:lock|sync)|package\.json and package-lock\.json.{0,512}sync|EUSAGE.{0,512}npm ci/i, 'Lockfile and manifest disagree', 'npm ci requires a synchronized package-lock.json.', ['Run npm install with the project Node/npm versions, review both manifest and lockfile diffs, then npm ci.'], 'dependencies'),
   rule('npm-script', /Missing script:/i, 'Requested npm script is absent', 'The requested script is not defined in this package.', ['npm run', 'Check the working directory and define or select the intended script.'], 'dependencies'),
-  rule('js-module', /Cannot find module|ERR_MODULE_NOT_FOUND|Module not found.{0,512}(?:resolve|find)/i, 'Module cannot be resolved', 'A dependency, path, filename case or build output may be missing.', ['Check the exact import and filename case.', 'Restore dependencies using the committed lockfile and correct package manager.'], 'dependencies'),
+  rule('js-module', /Cannot find module|ERR_MODULE_NOT_FOUND|Module not found.{0,512}(?:resolve|find)|\[vite\]: Rollup failed to resolve import\b|^\s*(?:✘|X) \[ERROR\] Could not resolve\b/i, 'Module cannot be resolved', 'A dependency, path, filename case or build output may be missing.', ['Check the exact import and filename case.', 'Restore dependencies using the committed lockfile and correct package manager.'], 'dependencies'),
   rule('python-module', /ModuleNotFoundError: No module named/i, 'Python module is unavailable', 'The active interpreter cannot import this module. Import names can differ from distribution names.', ['python -m pip --version', 'Activate the project virtual environment, then install its declared requirements.'], 'dependencies'),
   rule('python-import', /ImportError: cannot import name/i, 'Python import is incompatible', 'Possible circular import, renamed symbol or incompatible installed version.', ['Inspect the importing file and installed version.', 'Compare declared requirements with the environment.'], 'dependencies'),
   rule('typescript', /error TS\d+:/, 'TypeScript compilation failed', 'The compiler diagnostic identifies the constraint that failed.', ['npx tsc --noEmit', 'Use the diagnostic and source location to update the type or implementation; rerun tests.'], 'build'),
@@ -53,6 +59,7 @@ export const rules = [
   rule('go-build', /^((?:[A-Za-z]:)?[^\s:][^:\t]*\.go):([1-9]\d{0,8}):([1-9]\d{0,8}):[ \t]+(?!(?:warning|note|info):)\S/, 'Go build diagnostic', 'Later compiler errors can follow from the first diagnostic.', ['Check the names and types at the reported file, line and column against their declarations.', 'go build <package>'], 'build'),
   rule('go-test', goTest, 'Go test failed', 'Go reported a failing test or subtest.', ['Review the assertion and the test input at the reported line.', 'go test -run <TestName> -v <package>'], 'tests'),
   rule('go-panic', /^panic: \S/, 'Go panic', 'A panic interrupted the running goroutine.', ['Inspect the first application frame and the values passed to that call.', 'Reproduce the panic locally with the same input and Go version.'], 'runtime'),
+  rule('esbuild-error', esbuildError, 'esbuild build error', 'esbuild, run directly or by Vite, rejected the source at the reported location.', ['Fix the syntax or unsupported construct at the reported location.', 'Rebuild with the same bundler version and target settings.'], 'build'),
 ];
 const omittedPath = '[path omitted]';
 const privateKeys = new WeakMap();
@@ -109,6 +116,16 @@ function dockerBuildDetails(line, base) {
     };
   }
   return {title: base.title, cause: base.cause, steps: base.steps};
+}
+// esbuild's location line follows the header, sometimes after a blank line.
+// Its columns are 0-based; findings use 1-based columns like the compilers.
+function esbuildFrame(lines, i) {
+  for (let j = i + 1; j <= i + 2 && j < lines.length; j++) {
+    const at = esbuildLocation.exec(lines[j]);
+    if (at) return {file: at[1], line: Number(at[2]), column: Number(at[3]) + 1};
+    if (lines[j].trim()) break;
+  }
+  return null;
 }
 function goTestLocation(line) {
   const m = /^[ \t]+((?:[A-Za-z]:)?[^\s:][^:\t]*\.go):([1-9]\d{0,8}):(?:\s|$)/.exec(line);
@@ -171,8 +188,12 @@ export function analyze(input) {
     pytestSections.set(key, pytestSections.has(key) ? null : section);
   }
   let pytestSection = null;
+  // After "error during build:" Vite prints the error it already reported again.
+  let viteRepeat = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    if (line === 'error during build:') viteRepeat = true;
+    else if (/^vite v\d/.test(line)) viteRepeat = false;
     if (line.startsWith('=== ')) {
       runningTest = /^=== (?:RUN|CONT|NAME)\s+(\S+)/.exec(line)?.[1];
       if (runningTest && line.startsWith('=== RUN')) goLocations.delete(runningTest);
@@ -249,6 +270,16 @@ export function analyze(input) {
         location = goPanicLocation(lines, i);
         if (location === undefined) continue;
         goRuntimeFailure = r.id;
+      } else if (r.id === 'js-module') {
+        const webpack = webpackHeader.exec(lines[i-1] ?? '');
+        if (/\[ERROR\] Could not resolve\b/.test(line)) location = esbuildFrame(lines, i);
+        // Vite names only the importing file, with no line to point at.
+        else if (/\[vite\]: Rollup failed to resolve import\b/.test(line)) location = null;
+        else if (webpack) location = {file: webpack[1], line: Number(webpack[2]), column: Number(webpack[3]) + 1};
+        if (viteRepeat && findings.has(findingKey({id: r.id, location}))) continue;
+      } else if (r.id === 'esbuild-error') {
+        location = match[1] ? {file: match[1], line: Number(match[2]), column: Number(match[3]) + 1} : esbuildFrame(lines, i);
+        if (viteRepeat && findings.has(findingKey({id: r.id, location}))) continue;
       } else if (r.id === 'pytest-failure') {
         // The header spells "file::Class::test" as "Class.test".
         const name = match[2].replace(/::/g, '.');

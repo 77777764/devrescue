@@ -28,6 +28,7 @@ test('all supported rule families have executable fixtures',()=>{
  const samples=['npm error ERESOLVE','ERR_PNPM_OUTDATED_LOCKFILE','YN0028: The lockfile would have been modified','npm ci requires lock sync','Missing script: test','Cannot find module x','ModuleNotFoundError: No module named x','ImportError: cannot import name x','error TS1234: x','EADDRINUSE','ENOSPC','OOMKilled','EACCES','Cannot connect to the Docker daemon','exec format error','ERROR [builder 4/6] RUN npm ci','password authentication failed','relation "foo" does not exist','ECONNREFUSED 5432','ENOTFOUND','CERT_HAS_EXPIRED','CONFLICT (content)','FAILED tests/test_x.py::test_y - assert 1 == 2','FAIL test'];
  samples.push('src/main.cc:5:1: error: expected expression');
  samples.push('main.go:4:9: undefined: value', '--- FAIL: TestTotal', 'panic: runtime error: index out of range');
+ samples.push('src/App.tsx:12:5: ERROR: Expected identifier');
  assert.equal(samples.length,rules.length);samples.forEach((s,i)=>assert.ok(analyze(s).findings.some(f=>f.id===rules[i].id),rules[i].id));
 });
 test('unknown logs are not claimed healthy and oversized logs fail',()=>{
@@ -505,4 +506,44 @@ test('pytest matches repeated test names by module, regardless of summary order'
     [{file: 'tests/test_second.py', line: 8}, 1],
     [{file: 'src/parser.py', line: 17}, 1],
   ]);
+});
+
+test('Vite, esbuild and webpack errors are located once, with 1-based columns', () => {
+  const log = readFileSync(resolve('test/fixtures/bundler-errors.txt'), 'utf8');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.location, f.occurrences]), [
+    ['js-module', null, 1],
+    ['esbuild-error', {file:'/home/runner/work/app/src/App.tsx', line:12, column:6}, 1],
+    ['js-module', {file:'src/format.ts', line:1, column:24}, 1],
+    ['esbuild-error', {file:'src/cart.ts', line:20, column:1}, 1],
+    ['js-module', {file:'./src/index.js', line:3, column:1}, 1],
+  ]);
+  assert.deepEqual(report.findings.map(f => f.category), ['dependencies', 'build', 'dependencies', 'build', 'dependencies']);
+  const output = cli(['analyze','-','--format','sarif'], log);
+  assert.equal(output.status, 0, output.stderr);
+  assert.deepEqual(JSON.parse(output.stdout).runs[0].results.map(r => r.locations?.[0].physicalLocation.artifactLocation.uri ?? null),
+    [null, null, 'src/format.ts', 'src/cart.ts', 'src/index.js']);
+  assert.doesNotMatch(output.stdout + JSON.stringify(report) + markdown(report), /lodash-es|date-fns|\.\/missing|"count"|Unexpected "\}"/);
+});
+
+test('esbuild location lines may follow a blank line but not later text', () => {
+  const header = '✘ [ERROR] Expected identifier but found "+"';
+  assert.deepEqual(analyze([header, '    src/a.ts:2:4:'].join('\n')).findings[0].location, {file:'src/a.ts', line:2, column:5});
+  assert.equal(analyze([header, 'note: unrelated', '    src/a.ts:2:4:'].join('\n')).findings[0].location, null);
+  assert.deepEqual(analyze('X [ERROR] Could not resolve "x"\n\n    src/b.js:1:0:').findings.map(f => [f.id, f.location]),
+    [['js-module', {file:'src/b.js', line:1, column:1}]]);
+});
+
+test('bundler warnings, successful builds and quoted messages report nothing', () => {
+  const report = analyze(readFileSync(resolve('test/fixtures/bundler-non-errors.txt'), 'utf8'));
+  assert.equal(report.recognized, false);
+  assert.deepEqual(report.findings, []);
+});
+
+test('bundler patterns stay linear on long lines', () => {
+  const start = performance.now();
+  analyze('a'.repeat(16000) + '.ts:1:1: ERROR');
+  analyze('✘ [ERROR] ' + 'x'.repeat(16000) + '\n    ' + 'a'.repeat(16000) + ':1');
+  analyze('ERROR in ' + 'a'.repeat(16000) + ' 1:');
+  assert.ok(performance.now() - start < 2000);
 });
