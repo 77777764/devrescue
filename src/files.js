@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { lstat, open } from 'node:fs/promises';
+import { lstat, mkdir, open } from 'node:fs/promises';
 import path from 'node:path';
 
 export async function checkedPath(file, workspace, allowMissing = false) {
@@ -19,7 +19,7 @@ export async function checkedPath(file, workspace, allowMissing = false) {
     try {
       if ((await lstat(p)).isSymbolicLink()) throw new Error('Symlink paths are not supported.');
     } catch (error) {
-      if (!(allowMissing && p === target && error.code === 'ENOENT')) throw error;
+      if (error.code !== 'ENOENT' || !(allowMissing === 'parents' || (allowMissing && p === target))) throw error;
     }
   }
   return target;
@@ -58,4 +58,17 @@ export async function appendSummary(file, text) {
     if (!stat.isFile() || stat.nlink !== 1) throw new Error('Invalid summary file.');
     await handle.appendFile(text);
   } finally { await handle.close(); }
+}
+
+export async function writeReport(file, text, workspace) {
+  if (/[\\/]$/.test(file)) throw new Error('Expected a file path.');
+  const target = await checkedPath(file, workspace, 'parents');
+  await mkdir(path.dirname(target), {recursive: true});
+  await checkedPath(file, workspace, true);
+  const handle = await open(target, 'wx', 0o600);
+  try {
+    await handle.writeFile(text, 'utf8');
+  } finally {
+    await handle.close();
+  }
 }
