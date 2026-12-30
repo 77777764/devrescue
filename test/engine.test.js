@@ -25,7 +25,7 @@ test('groups missing includes across compilers and keeps other diagnostics separ
 });
 
 test('all supported rule families have executable fixtures',()=>{
- const samples=['npm error ERESOLVE','ERR_PNPM_OUTDATED_LOCKFILE','YN0028: The lockfile would have been modified','npm ci requires lock sync','Missing script: test','Cannot find module x','ModuleNotFoundError: No module named x','ImportError: cannot import name x','error TS1234: x','EADDRINUSE','ENOSPC','OOMKilled','EACCES','Cannot connect to the Docker daemon','exec format error','ERROR [builder 4/6] RUN npm ci','password authentication failed','relation "foo" does not exist','ECONNREFUSED 5432','ENOTFOUND','CERT_HAS_EXPIRED','CONFLICT (content)','FAIL test'];
+ const samples=['npm error ERESOLVE','ERR_PNPM_OUTDATED_LOCKFILE','YN0028: The lockfile would have been modified','npm ci requires lock sync','Missing script: test','Cannot find module x','ModuleNotFoundError: No module named x','ImportError: cannot import name x','error TS1234: x','EADDRINUSE','ENOSPC','OOMKilled','EACCES','Cannot connect to the Docker daemon','exec format error','ERROR [builder 4/6] RUN npm ci','password authentication failed','relation "foo" does not exist','ECONNREFUSED 5432','ENOTFOUND','CERT_HAS_EXPIRED','CONFLICT (content)','FAILED tests/test_x.py::test_y - assert 1 == 2','FAIL test'];
  samples.push('src/main.cc:5:1: error: expected expression');
  samples.push('main.go:4:9: undefined: value', '--- FAIL: TestTotal', 'panic: runtime error: index out of range');
  assert.equal(samples.length,rules.length);samples.forEach((s,i)=>assert.ok(analyze(s).findings.some(f=>f.id===rules[i].id),rules[i].id));
@@ -444,3 +444,47 @@ test('Go vet can report a versioned workspace module under a different directory
     ['go-build', {file:'component/simple_test.go', line:3, column:43}],
   ]);
 });
+
+test('pytest failures link the last traceback frame of each test, one finding per failure line', () => {
+  const log = readFileSync(resolve('test/fixtures/pytest-failures.txt'), 'utf8');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.logLine, f.location, f.occurrences]), [
+    ['pytest-failure', 54, {file:'tests/test_math.py', line:7}, 1],
+    ['pytest-failure', 55, {file:'src/demo/calc.py', line:9}, 1],
+    ['pytest-failure', 56, {file:'tests/test_shapes.py', line:21}, 2],
+  ]);
+  for (const f of report.findings) {
+    assert.equal(f.category, 'tests');
+    assert.equal(f.automaticFix, false);
+    assert.ok(f.steps.length);
+  }
+  const output = cli(['analyze','-','--format','sarif','--fail-on-findings'], log);
+  assert.equal(output.status, 1);
+  const results = JSON.parse(output.stdout).runs[0].results;
+  assert.deepEqual(results.map(r => r.locations[0].physicalLocation.region), [{startLine:7}, {startLine:9}, {startLine:21}]);
+  assert.doesNotMatch(output.stdout + JSON.stringify(report) + markdown(report), /test_add|test_divide|test_square|side0|area mismatch|assert 4 == 5|division by zero/);
+});
+
+test('pytest --tb=short frames and a summary without a FAILURES section', () => {
+  const short = [
+    '=================================== FAILURES ===================================',
+    '___________________________________ test_add ___________________________________',
+    'tests/test_math.py:7: in test_add',
+    '    assert add(2, 2) == 5',
+    'E   assert 4 == 5',
+    '=========================== short test summary info ============================',
+    'FAILED tests/test_math.py::test_add - assert 4 == 5',
+  ].join('\n');
+  assert.deepEqual(analyze(short).findings.map(f => [f.id, f.location]), [['pytest-failure', {file:'tests/test_math.py', line:7}]]);
+  const summaryOnly = analyze('FAILED tests/test_math.py::test_add - assert 4 == 5\n1 failed in 0.01s');
+  assert.deepEqual(summaryOnly.findings.map(f => [f.id, f.location]), [['pytest-failure', null]]);
+});
+
+test('passing, xfailed and xpassed pytest runs report nothing', () => {
+  const log = readFileSync(resolve('test/fixtures/pytest-non-failures.txt'), 'utf8');
+  const report = analyze(log);
+  assert.equal(report.recognized, false);
+  assert.deepEqual(report.findings, []);
+  assert.deepEqual(analyze('E   AssertionError: not in a summary\ntests/test_math.py:7: AssertionError').findings, []);
+});
+

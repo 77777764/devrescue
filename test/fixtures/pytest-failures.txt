@@ -1,0 +1,58 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.3, pluggy-1.5.0
+rootdir: /work/demo
+collected 5 items
+
+tests/test_math.py F.F                                                   [ 60%]
+tests/test_shapes.py FF                                                  [100%]
+
+=================================== FAILURES ===================================
+___________________________________ test_add ___________________________________
+
+    def test_add():
+>       assert add(2, 2) == 5
+E       assert 4 == 5
+E        +  where 4 = add(2, 2)
+
+tests/test_math.py:7: AssertionError
+_________________________________ test_divide __________________________________
+
+    def test_divide():
+>       divide(1, 0)
+
+tests/test_math.py:15: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+a = 1, b = 0
+
+    def divide(a, b):
+>       return a / b
+E       ZeroDivisionError: division by zero
+
+src/demo/calc.py:9: ZeroDivisionError
+_________________________ TestArea.test_square[side0] __________________________
+
+self = <tests.test_shapes.TestArea object at 0x7f0c2a1b3d90>, side = 2
+
+    @pytest.mark.parametrize("side", [2, 3])
+    def test_square(self, side):
+>       assert Square(side).area() == side * 2, "area mismatch"
+E       AssertionError: area mismatch
+
+tests/test_shapes.py:21: AssertionError
+_________________________ TestArea.test_square[side1] __________________________
+
+self = <tests.test_shapes.TestArea object at 0x7f0c2a1b3e50>, side = 3
+
+    @pytest.mark.parametrize("side", [2, 3])
+    def test_square(self, side):
+>       assert Square(side).area() == side * 2, "area mismatch"
+E       AssertionError: area mismatch
+
+tests/test_shapes.py:21: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_math.py::test_add - assert 4 == 5
+FAILED tests/test_math.py::test_divide - ZeroDivisionError: division by zero
+FAILED tests/test_shapes.py::TestArea::test_square[side0] - AssertionError: area mismatch
+FAILED tests/test_shapes.py::TestArea::test_square[side1] - AssertionError: area mismatch
+========================= 4 failed, 1 passed in 0.05s ==========================

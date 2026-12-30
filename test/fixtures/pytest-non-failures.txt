@@ -1,0 +1,12 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.3, pluggy-1.5.0
+collected 3 items
+
+tests/test_math.py::test_add PASSED                                      [ 33%]
+tests/test_math.py::test_future XFAIL (not implemented)                  [ 66%]
+tests/test_math.py::test_flaky XPASS                                     [100%]
+
+=========================== short test summary info ============================
+XFAIL tests/test_math.py::test_future - not implemented
+XPASS tests/test_math.py::test_flaky
+=================== 1 passed, 1 xfailed, 1 xpassed in 0.02s ====================
