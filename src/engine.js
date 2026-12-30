@@ -24,6 +24,17 @@ const pytestFailed = /^FAILED\s+((?:[A-Za-z]:)?[^\s:][^:]*\.py)::(.+?)(?: - .*)?
 const pytestHeader = /^_{3,} (\S(?:.*\S)?) _{3,}$/;
 const pytestFrame = /^((?:[A-Za-z]:)?[^\s:][^:]*\.py):([1-9]\d{0,8}): ?(?:in \S+|[A-Za-z_][\w.]*)?[ \t]*$/;
 const goFrame = /^[ \t]+((?:[A-Za-z]:)?[^\s:][^:]*\.go):([1-9]\d{0,8})(?: \+0x[\da-f]+)?$/;
+// helm template, install and lint report Go template errors as
+// "template: chart/templates/file.yaml:line:col: executing ...".
+const helmTemplate = /^(?:Error: (?:[A-Z ]+ FAILED: )?|\[ERROR\] \S+: )template: ([^\s:]+\.(?:ya?ml|tpl|txt|json)):([1-9]\d{0,8}):(\d{1,9}): executing /;
+// kubectl parses a manifest file directly, so its YAML line belongs to that file.
+const kubectlParse = /^error: error parsing ([^\s:]+\.ya?ml): error converting YAML to JSON: yaml: line ([1-9]\d{0,8}):/;
+const kubernetesManifest = new RegExp([
+  kubectlParse.source,
+  String.raw`^error: error validating "[^"\n]*": error validating data: `,
+  String.raw`^Error from server \(BadRequest\): .*\bstrict decoding error: unknown field `,
+  String.raw`^\[ERROR\] [^\s:]+\.ya?ml: unable to parse YAML: `,
+].join('|'));
 // Terraform 0.15+ / OpenTofu prints box-drawing "│ Error:" blocks; older or
 // stripped logs use plain "Error:" followed by "on <file>.tf line <N>".
 const terraformError = /^[ \t]*(?:│[ \t]*)?Error:[ \t]+\S/;
@@ -77,6 +88,8 @@ export const rules = [
   rule('rust-panic', rustPanic, 'Rust panic', 'A Rust thread panicked at the reported location; under cargo test, the test running on that thread failed.', ['Rerun with RUST_BACKTRACE=1 to print the call stack, for example RUST_BACKTRACE=1 cargo test <test_name>.', 'Inspect the values used at the reported line.'], 'runtime'),
   rule('dotnet-compiler', csharpError, 'C# compilation failed', 'The C# compiler rejected the code at the reported location. Later errors can follow from the first one.', ['dotnet build', 'Fix the first error at the reported location, then rebuild.'], 'build'),
   rule('dotnet-test', dotnetFailed, '.NET test failed', 'dotnet test reported a failing test. The linked line is the first stack frame with a source location, where the test stopped; it is not necessarily the root cause.', ['Rerun only the failing test, for example dotnet test --filter "FullyQualifiedName~<TestName>".', 'Inspect the values at the linked line and recent changes to the code under test.'], 'tests'),
+  rule('helm-template', helmTemplate, 'Helm template failed to render', 'A Helm template could not be rendered at the reported location, often because a value it reads is missing or has another type.', ['helm template <chart> --debug', 'Check the value the template reads at the reported line; set it in values.yaml, or guard it with default or required.'], 'infrastructure'),
+  rule('kubernetes-manifest', kubernetesManifest, 'Kubernetes manifest is invalid', 'kubectl or Helm rejected a manifest that does not parse as YAML or does not match the API schema.', ['kubectl apply --dry-run=server -f <manifest>', 'Compare the reported field with the API schema, for example kubectl explain deployment.spec.template.spec.containers.'], 'infrastructure'),
 ];
 const omittedPath = '[path omitted]';
 const privateKeys = new WeakMap();
@@ -337,6 +350,12 @@ export function analyze(input) {
         if (msbuildSummary && findings.has(findingKey({id: r.id, location}))) continue;
       } else if (r.id === 'dotnet-test') {
         location = dotnetTestLocation(lines, i);
+      } else if (r.id === 'helm-template') {
+        location = {file: match[1], line: Number(match[2]), column: Number(match[3])};
+      } else if (r.id === 'kubernetes-manifest') {
+        // Only kubectl's own parse error has a line in the reported file.
+        const parse = kubectlParse.exec(line);
+        location = parse ? {file: parse[1], line: Number(parse[2])} : null;
       } else if (r.id === 'pytest-failure') {
         // The header spells "file::Class::test" as "Class.test".
         const name = match[2].replace(/::/g, '.');

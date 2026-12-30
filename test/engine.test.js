@@ -30,6 +30,7 @@ test('all supported rule families have executable fixtures',()=>{
  samples.push('main.go:4:9: undefined: value', '--- FAIL: TestTotal', 'panic: runtime error: index out of range', '│ Error: Missing required argument');
  samples.push('error[E0308]: mismatched types\n --> src/main.rs:4:18', "thread 'main' panicked at src/main.rs:2:5:");
  samples.push('Program.cs(5,31): error CS1002: ; expected', '  Failed App.Tests.Total [1 ms]');
+ samples.push('Error: template: shop/templates/a.yaml:3:9: executing "x"', 'error: error validating "a.yaml": error validating data: x');
  assert.equal(samples.length,rules.length);samples.forEach((s,i)=>assert.ok(analyze(s).findings.some(f=>f.id===rules[i].id),rules[i].id));
 });
 test('unknown logs are not claimed healthy and oversized logs fail',()=>{
@@ -681,5 +682,40 @@ test('.NET patterns stay linear on long lines', () => {
   analyze('a'.repeat(16000) + '.cs(1,1): error CS1002: x');
   analyze('a('.repeat(8000));
   analyze('  Failed x' + ' [1'.repeat(5000));
+  assert.ok(performance.now() - start < 2000);
+});
+
+test('Helm template errors are located and grouped; kubectl parse errors are located', () => {
+  const log = readFileSync(resolve('test/fixtures/helm-kubernetes-errors.txt'), 'utf8');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.location, f.occurrences]), [
+    ['helm-template', {file:'shop/templates/deployment.yaml', line:24, column:20}, 2],
+    ['kubernetes-manifest', null, 3],
+    ['helm-template', {file:'shop/templates/service.yaml', line:8, column:17}, 1],
+    ['kubernetes-manifest', {file:'k8s/ingress.yaml', line:14}, 1],
+  ]);
+  assert.deepEqual(report.findings.map(f => f.category), ['infrastructure', 'infrastructure', 'infrastructure', 'infrastructure']);
+  const output = cli(['analyze','-','--format','sarif','--fail-on-findings'], log);
+  assert.equal(output.status, 1);
+  assert.doesNotMatch(output.stdout + JSON.stringify(report) + markdown(report),
+    /\.Values|repository|imagePullPolice|restartPolice|nil pointer|mapping values|did not find expected key/);
+});
+
+test('helm lint YAML line numbers count rendered output, so they are not used as a location', () => {
+  assert.deepEqual(analyze('[ERROR] templates/configmap.yaml: unable to parse YAML: error converting YAML to JSON: yaml: line 9: did not find expected key')
+    .findings.map(f => [f.id, f.location]), [['kubernetes-manifest', null]]);
+});
+
+test('successful Helm and kubectl runs, lint warnings and quoted messages report nothing', () => {
+  const report = analyze(readFileSync(resolve('test/fixtures/helm-kubernetes-non-errors.txt'), 'utf8'));
+  assert.equal(report.recognized, false);
+  assert.deepEqual(report.findings, []);
+});
+
+test('Helm and kubectl patterns stay linear on long lines', () => {
+  const start = performance.now();
+  analyze('Error: template: ' + 'a'.repeat(16000) + '.yaml:1:');
+  analyze('Error from server (BadRequest): ' + 'x '.repeat(8000));
+  analyze('error: error parsing ' + 'a'.repeat(16000));
   assert.ok(performance.now() - start < 2000);
 });

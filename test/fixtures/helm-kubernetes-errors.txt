@@ -1,0 +1,17 @@
++ helm template shop ./charts/shop
+Error: template: shop/templates/deployment.yaml:24:20: executing "shop/templates/deployment.yaml" at <.Values.image.repository>: nil pointer evaluating interface {}.repository
+
+Use --debug flag to render out invalid YAML
++ helm lint ./charts/shop
+==> Linting ./charts/shop
+[INFO] Chart.yaml: icon is recommended
+[ERROR] templates/: template: shop/templates/deployment.yaml:24:20: executing "shop/templates/deployment.yaml" at <.Values.image.repository>: nil pointer evaluating interface {}.repository
+[ERROR] templates/configmap.yaml: unable to parse YAML: error converting YAML to JSON: yaml: line 9: did not find expected key
+
+Error: 1 chart(s) linted, 1 chart(s) failed
++ helm upgrade --install shop ./charts/shop
+Error: UPGRADE FAILED: template: shop/templates/service.yaml:8:17: executing "shop/templates/service.yaml" at <.Values.service.port>: nil pointer evaluating interface {}.port
++ kubectl apply --dry-run=client -f k8s/
+error: error parsing k8s/ingress.yaml: error converting YAML to JSON: yaml: line 14: mapping values are not allowed in this context
+error: error validating "k8s/deployment.yaml": error validating data: ValidationError(Deployment.spec.template.spec.containers[0]): unknown field "imagePullPolice" in io.k8s.api.core.v1.Container; if you choose to ignore these errors, turn validation off with --validate=false
+Error from server (BadRequest): error when creating "k8s/job.yaml": Job in version "v1" cannot be handled as a Job: strict decoding error: unknown field "spec.template.spec.restartPolice"
