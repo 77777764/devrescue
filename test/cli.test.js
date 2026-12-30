@@ -32,3 +32,21 @@ test('CLI --top <N> and --top=<N> limit output; invalid values exit 2', () => {
     assert.equal(cli(['analyze', '-', ...bad], log).status, 2, bad.join(' '));
   }
 });
+
+test('--no-color and NO_COLOR keep output free of ANSI escapes from the input log', () => {
+  const colored = '\x1b[31mEADDRINUSE\x1b[0m\n\x1b]8;;https://example.com\x07link\x1b]8;;\x07 ENOSPC\n';
+  for (const [args, env] of [
+    [['analyze', '-', '--no-color'], {}],
+    [['analyze', '-'], {NO_COLOR: '1'}],
+    [['analyze', '-'], {}],
+  ]) {
+    const run = cli(args, colored, env);
+    assert.equal(run.status, 0, run.stderr);
+    assert.ok(!run.stdout.includes('\x1b'), JSON.stringify(args));
+    assert.match(run.stdout, /Port is already occupied/);
+  }
+  assert.equal(cli(['analyze', '-', '--no-color', '--no-color'], log).status, 2);
+  const compared = cli(['compare', '-', '-', '--no-color'], colored);
+  assert.equal(compared.status, 2); // two stdin inputs stay invalid, flag or not
+  assert.match(cli(['--help'], '').stdout, /--no-color/);
+});

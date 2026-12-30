@@ -199,3 +199,15 @@ test('SARIF supports empty input, preserves summaries and rejects conflicting fo
     assert.equal(invalid.stdout, '');
   }
 });
+
+test('an unfinished terminal title preserves later diagnostics and their log lines', () => {
+  const report = analyze('\x1b]0;building\nEADDRINUSE\nworker ready\x07\nENOSPC');
+  assert.equal(report.totalLines, 4);
+  assert.deepEqual(
+    report.findings.map(({id, logLine}) => [id, logLine]),
+    [['port', 2], ['disk', 4]],
+  );
+  for (const terminator of ['\x07', '\x1b\\']) {
+    assert.equal(sanitize('left\x1b]0;title' + terminator + 'right'), 'leftright');
+  }
+});
