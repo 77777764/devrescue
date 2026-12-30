@@ -124,7 +124,7 @@ Support maintenance through [GitHub Sponsors](https://github.com/sponsors/brunno
 
 ## Limits and trust
 
-The root package is `@brunnodev/devrescue` 0.1.0. Registry availability is unconfirmed. With a reviewed checkout, run `npm pack`, then `npx --offline --yes --package ./brunnodev-devrescue-0.1.0.tgz devrescue --help`.
+The root package is `@brunnojob/devrescue` 0.1.0. Registry availability is unconfirmed. With a reviewed checkout, run `npm pack`, then `npx --offline --yes --package ./brunnodev-devrescue-0.1.0.tgz devrescue --help`.
 
 - The root CLI and Action use 40 rules, including Go build diagnostics, failed tests, pytest failures, panic stacks, Terraform error blocks, Rust compiler and Clippy diagnostics, C# and .NET test failures, Vite, esbuild and webpack build errors, Jest and Vitest failures, JVM diagnostics, and Helm and Kubernetes errors. Use `analyze -`, `analyze --stdin`, or pipe straight into `devrescue` for stdin, `compare before.log after.log` for changes, `doctor . --json` for repository checks and `fix .` for a preview. Only `fix . --apply ignore-env` changes the project. Use trusted, quiescent directories. Existing ignore files get an exclusive backup. Use JSON version 2 for a preview that omits existing ignore rules.
 - UTF-8 logs accept 2 MiB, 60,000 lines, 16,384 UTF-16 units per line and up to 200 groups. The root rejects excessive text and stops at the group cap. The browser and companion use 21 rules and flag partial results when line or group limits truncate input. See [limits](docs/LIMITATIONS.md).
