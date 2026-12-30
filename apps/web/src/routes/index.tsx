@@ -17,6 +17,7 @@ import { SAMPLES } from "@/lib/samples";
 import { buildPlan, sourceExcerpt, sourceHints, type Diagnosis } from "@/lib/diagnosis";
 import { RemoteSync } from "@/components/RemoteSync";
 import { AccessGate } from "@/components/AccessGate";
+import { useWorkbenchShortcuts } from "@/hooks/use-workbench-shortcuts";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -245,6 +246,14 @@ function Analyze({
   const [q, setQ] = useState("");
   const [cat, setCat] = useState<Category | "all">("all");
   const [sev, setSev] = useState<Severity | "all">("all");
+  const filterRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const resetFilters = useCallback(() => {
+    setQ("");
+    setCat("all");
+    setSev("all");
+  }, []);
+  useWorkbenchShortcuts(listRef, filterRef, resetFilters);
   const list = (result?.findings ?? []).filter(
     (f) =>
       (cat === "all" || f.category === cat) &&
@@ -312,7 +321,7 @@ function Analyze({
           </span>
         </div>
       </div>
-      <div className="space-y-3">
+      <div ref={listRef} className="space-y-3">
         {!result ? (
           <div className="panel grid min-h-[300px] place-items-center p-8 text-center text-muted-foreground">
             {" "}
@@ -377,7 +386,9 @@ function Analyze({
             </div>
             <div className="flex flex-wrap gap-2">
               <input
+                ref={filterRef}
                 aria-label={t("Filter findings")}
+                aria-keyshortcuts="/"
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
                 placeholder={t("Filter…")}
@@ -452,7 +463,11 @@ function FindingCard({ f, byId }: { f: Finding | Diagnosis; byId: Map<string, Di
     setTimeout(() => setCopied(null), 1200);
   };
   return (
-    <article className="panel space-y-3 p-4">
+    <article
+      data-finding
+      tabIndex={-1}
+      className="panel space-y-3 p-4 outline-none focus-visible:ring-2 focus-visible:ring-primary"
+    >
       <div className="flex flex-wrap items-center gap-2">
         <span
           className={`rounded px-2 py-0.5 font-mono text-[10px] uppercase ${sevCls[f.severity]}`}
