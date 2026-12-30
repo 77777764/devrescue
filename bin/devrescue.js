@@ -2,7 +2,31 @@
 import {parseArgs} from 'node:util';
 import {readText, appendSummary} from '../src/files.js';
 import {analyze,compare,markdown,sarif,limitReport,stripAnsi,MAX_BYTES} from '../src/engine.js';
-const args=process.argv.slice(2), command=args.shift();
+const args=process.argv.slice(2);
+let command=args.shift();
+// `npm test 2>&1 | devrescue`, `devrescue -` and `devrescue --stdin` are
+// shorthand for analyzing piped stdin; bare interactive use shows help.
+if (!command && !process.stdin.isTTY) command='analyze';
+else if (command==='-' || command==='--stdin') { args.unshift(command); command='analyze'; }
+const usage=`DevRescue 0.1.0 — local troubleshooting, no paid API
+
+Usage:
+  devrescue analyze [log|-] [--stdin] [--json|--markdown|--format sarif] [--fail-on-findings] [--top <N>] [--no-color]
+  devrescue compare <before.log> <after.log> [--no-color]
+  devrescue doctor [directory] [--json] [--json-version 1|2] [--no-color]
+  devrescue fix [directory] [--json-version 1|2 | --apply ignore-env] [--no-color]
+
+Pipe a log straight in, no temp file needed:
+  npm test 2>&1 | devrescue
+  npm test 2>&1 | devrescue analyze --stdin
+With no log file, analyze reads piped stdin; '-' and --stdin say so explicitly.
+
+UTF-8 text only. 2 MiB, 60,000 lines, 16,384 UTF-16 units per line, 200 findings. Exit 0 success, 1 threshold, 2 invalid input or operation.
+Compare reads original logs. Omitted paths are matched privately.
+Doctor and fix previews keep the original JSON by default. Use --json-version 2 for an append preview without the existing file contents.
+Only fix --apply ignore-env writes the change after validating the current file. No log-derived commands are executed.
+Output is plain text: --no-color, NO_COLOR, or a non-TTY stdout disables ANSI colors, and ANSI escapes are stripped from input logs.
+Redaction is best effort. Review reports before sharing.`;
 process.stdout.on('error', error => {
   if (error.code !== 'EPIPE') process.exitCode = 2;
 });
@@ -21,7 +45,7 @@ async function input(file) {
     return readText(file, MAX_BYTES, process.env.GITHUB_WORKSPACE);
   }
   if (file && file !== '-') return readText(file, MAX_BYTES);
-  if (process.stdin.isTTY) throw new Error('Provide a log file or pipe input.');
+  if (process.stdin.isTTY) throw new Error('usage');
   const chunks = [];
   let size = 0;
   for await (const chunk of process.stdin) {
@@ -34,15 +58,16 @@ async function input(file) {
 try {
   if(command==='--version') console.log('0.1.0');
   else if(!command||['--help','help','-h'].includes(command)) {
-    console.log(`DevRescue 0.1.0 — local troubleshooting, no paid API\n\nUsage:\n  devrescue analyze <log|-> [--json|--markdown|--format sarif] [--fail-on-findings] [--top <N>] [--no-color]\n  devrescue compare <before.log> <after.log> [--no-color]\n  devrescue doctor [directory] [--json] [--json-version 1|2] [--no-color]\n  devrescue fix [directory] [--json-version 1|2 | --apply ignore-env] [--no-color]\n\nUTF-8 text only. 2 MiB, 60,000 lines, 16,384 UTF-16 units per line, 200 findings. Exit 0 success, 1 threshold, 2 invalid input or operation.\nCompare reads original logs. Omitted paths are matched privately.\nDoctor and fix previews keep the original JSON by default. Use --json-version 2 for an append preview without the existing file contents.\nOnly fix --apply ignore-env writes the change after validating the current file. No log-derived commands are executed.\nOutput is plain text: --no-color, NO_COLOR, or a non-TTY stdout disables ANSI colors, and ANSI escapes are stripped from input logs.\nRedaction is best effort. Review reports before sharing.`);
+    console.log(usage);
   } else if(command==='analyze') {
     const file = args[0] && !args[0].startsWith('--') ? args.shift() : null;
     const {values, tokens} = parseArgs({args, options: {
       json: {type:'boolean'}, markdown: {type:'boolean'}, format: {type:'string'}, top: {type:'string'},
-      'fail-on-findings': {type:'boolean'}, 'no-color': {type:'boolean'},
+      'fail-on-findings': {type:'boolean'}, 'no-color': {type:'boolean'}, stdin: {type:'boolean'},
     }, tokens:true});
-    options(tokens.map(token => token.name), ['json','markdown','format','top','fail-on-findings','no-color']);
+    options(tokens.map(token => token.name), ['json','markdown','format','top','fail-on-findings','no-color','stdin']);
     noColor = Boolean(values['no-color']);
+    if (values.stdin && file && file !== '-') throw new Error('--stdin conflicts with a log file.');
     if (values.format !== undefined && values.format !== 'sarif') throw new Error('Unknown format.');
     if ([values.json, values.markdown, values.format].filter(Boolean).length > 1)
       throw new Error('Conflicting formats.');
@@ -85,7 +110,10 @@ try {
       print(JSON.stringify(output,null,2));
     }
   } else throw new Error('Unknown command.');
-} catch {
-  console.error('DevRescue: invalid options, unavailable file or invalid input. See --help.');
+} catch (error) {
+  // Interactive use with no piped input gets the full usage help, not a
+  // generic error: there is nothing to analyze until a log is piped in.
+  if (error.message === 'usage') console.error(usage);
+  else console.error('DevRescue: invalid options, unavailable file or invalid input. See --help.');
   process.exitCode=2;
 }
