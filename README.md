@@ -60,6 +60,7 @@ From the repository root, with Node.js 22+:
 node bin/devrescue.js analyze examples/build.log --markdown
 node bin/devrescue.js analyze examples/build.log --json
 node bin/devrescue.js analyze examples/build.log --format sarif > findings.sarif
+node bin/devrescue.js analyze examples/build.log --json --output reports/devrescue.json # UTF-8 file, no shell redirection
 node bin/devrescue.js analyze examples/build.log --top 3
 node bin/devrescue.js analyze examples/build.log --no-color # also honoured via NO_COLOR / non-TTY stdout
 npm test 2>&1 | node bin/devrescue.js # pipe a log straight in, no temp file
@@ -124,10 +125,10 @@ Support maintenance through [GitHub Sponsors](https://github.com/sponsors/brunno
 
 The root package is `@brunnodev/devrescue` 0.1.0. Registry availability is unconfirmed. With a reviewed checkout, run `npm pack`, then `npx --offline --yes --package ./brunnodev-devrescue-0.1.0.tgz devrescue --help`.
 
-- The root CLI and Action use 28 rules, including Go build diagnostics, failed tests, pytest failures and panic stacks. Use `analyze -`, `analyze --stdin`, or pipe straight into `devrescue` for stdin, `compare before.log after.log` for changes, `doctor . --json` for repository checks and `fix .` for a preview. Only `fix . --apply ignore-env` changes the project. Use trusted, quiescent directories. Existing ignore files get an exclusive backup. Use JSON version 2 for a preview that omits existing ignore rules.
+- The root CLI and Action use 33 rules, including Go build diagnostics, failed tests, pytest failures, panic stacks, Terraform error blocks, and Rust compiler and Clippy diagnostics, and C# and .NET test failures. Use `analyze -`, `analyze --stdin`, or pipe straight into `devrescue` for stdin, `compare before.log after.log` for changes, `doctor . --json` for repository checks and `fix .` for a preview. Only `fix . --apply ignore-env` changes the project. Use trusted, quiescent directories. Existing ignore files get an exclusive backup. Use JSON version 2 for a preview that omits existing ignore rules.
 - UTF-8 logs accept 2 MiB, 60,000 lines, 16,384 UTF-16 units per line and up to 200 groups. The root rejects excessive text and stops at the group cap. The browser and companion use 21 rules and flag partial results when line or group limits truncate input. See [limits](docs/LIMITATIONS.md).
 - Exit codes are 0 on success, 1 for findings with `--fail-on-findings` and 2 for invalid input, options or operation. Use the runner's own result for build status. Heuristics cannot replace an audit or SAST.
-- The local CLI has no network client, telemetry or child process. Installing Node, packages or Actions can require network access. Analysis writes to stdout and appends Markdown once if `GITHUB_STEP_SUMMARY` is set. Treat reports, paths and filenames as sensitive. Reports omit raw evidence. Root JSON keeps `sanitizedLog` empty. The web and companion exports use rule and ordinal IDs, line references and `generatedAt: null` for reproducibility.
+- The local CLI has no network client, telemetry or child process. Installing Node, packages or Actions can require network access. Analysis writes to stdout, or to a new file selected by `--output`, and appends Markdown once if `GITHUB_STEP_SUMMARY` is set. Treat reports, paths and filenames as sensitive. Reports omit raw evidence. Root JSON keeps `sanitizedLog` empty. The web and companion exports use rule and ordinal IDs, line references and `generatedAt: null` for reproducibility.
 - Hosted account checks use the configured API. No logs or source excerpts are synced. Only send a reviewed summary using the explicit upload control. Current analysis state and opt-in history stay in memory. Clear drops local input, results, history and checks. Old browser data, downloaded files and cloud reports require separate deletion.
 
 ### CLI comparison and patch migration

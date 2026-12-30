@@ -27,7 +27,9 @@ test('groups missing includes across compilers and keeps other diagnostics separ
 test('all supported rule families have executable fixtures',()=>{
  const samples=['npm error ERESOLVE','ERR_PNPM_OUTDATED_LOCKFILE','YN0028: The lockfile would have been modified','npm ci requires lock sync','Missing script: test','Cannot find module x','ModuleNotFoundError: No module named x','ImportError: cannot import name x','error TS1234: x','EADDRINUSE','ENOSPC','OOMKilled','EACCES','Cannot connect to the Docker daemon','exec format error','ERROR [builder 4/6] RUN npm ci','password authentication failed','relation "foo" does not exist','ECONNREFUSED 5432','ENOTFOUND','CERT_HAS_EXPIRED','CONFLICT (content)','FAILED tests/test_x.py::test_y - assert 1 == 2','FAIL test'];
  samples.push('src/main.cc:5:1: error: expected expression');
- samples.push('main.go:4:9: undefined: value', '--- FAIL: TestTotal', 'panic: runtime error: index out of range');
+ samples.push('main.go:4:9: undefined: value', '--- FAIL: TestTotal', 'panic: runtime error: index out of range', '│ Error: Missing required argument');
+ samples.push('error[E0308]: mismatched types\n --> src/main.rs:4:18', "thread 'main' panicked at src/main.rs:2:5:");
+ samples.push('Program.cs(5,31): error CS1002: ; expected', '  Failed App.Tests.Total [1 ms]');
  assert.equal(samples.length,rules.length);samples.forEach((s,i)=>assert.ok(analyze(s).findings.some(f=>f.id===rules[i].id),rules[i].id));
 });
 test('unknown logs are not claimed healthy and oversized logs fail',()=>{
@@ -304,9 +306,10 @@ test('Go verbose and repeated diagnostics keep their source without absorbing ot
 
 test('Passing Go tests, ordinary messages and other stack formats are not Go failures', () => {
   const log = readFileSync(resolve('test/fixtures/go-non-failures.txt'), 'utf8');
-  assert.deepEqual(analyze(log).findings, []);
+  // The Rust panic line is another stack format: a Rust finding, not a Go one.
+  assert.deepEqual(analyze(log).findings.map(f => f.id), ['rust-panic']);
   const nextPackage = analyze(log + '--- FAIL: TestOK (0.00s)');
-  assert.equal(nextPackage.findings[0].location, null);
+  assert.equal(nextPackage.findings.find(f => f.id === 'go-test').location, null);
 });
 
 test('Verbose subtests associate assertions with their own name across interleaved output', () => {
@@ -505,6 +508,180 @@ test('pytest matches repeated test names by module, regardless of summary order'
     [{file: 'tests/test_second.py', line: 8}, 1],
     [{file: 'src/parser.py', line: 17}, 1],
   ]);
+});
+
+test('Terraform errors group by .tf file and line without leaking block details', () => {
+  const log = readFileSync(resolve('test/fixtures/terraform-errors.txt'), 'utf8');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.location, f.occurrences]), [
+    ['terraform', {file: 'main.tf', line: 12}, 2],
+    ['terraform', {file: 'modules/network/main.tf', line: 27}, 1],
+    ['terraform', null, 1],
+    ['terraform', {file: 'variables.tf', line: 5}, 1],
+  ]);
+  for (const f of report.findings) {
+    assert.equal(f.category, 'infrastructure');
+    assert.equal(f.automaticFix, false);
+    assert.ok(f.steps.length);
+  }
+  const output = cli(['analyze', '-', '--format', 'sarif', '--fail-on-findings'], log);
+  assert.equal(output.status, 1);
+  const results = JSON.parse(output.stdout).runs[0].results;
+  assert.deepEqual(results.map(r => r.locations?.[0]?.physicalLocation), [
+    {artifactLocation: {uri: 'main.tf'}, region: {startLine: 12}},
+    {artifactLocation: {uri: 'modules/network/main.tf'}, region: {startLine: 27}},
+    undefined,
+    {artifactLocation: {uri: 'variables.tf'}, region: {startLine: 5}},
+  ]);
+  assert.doesNotMatch(
+    output.stdout + JSON.stringify(report) + markdown(report),
+    /private_logs|internal_subnet|deploy_region|synthetic-lock-id|Missing required argument|Invalid CIDR block|acquiring the state lock/,
+  );
+});
+
+test('Terraform warnings, valid plans and unrelated Error lines report nothing', () => {
+  const log = readFileSync(resolve('test/fixtures/terraform-non-errors.txt'), 'utf8');
+  const report = analyze(log);
+  assert.equal(report.recognized, false);
+  assert.deepEqual(report.findings, []);
+});
+
+test('rustc errors, Clippy lints and panics are located at the reported file and line', () => {
+  const log = readFileSync(resolve('test/fixtures/rust-failures.txt'), 'utf8');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.title, f.location, f.occurrences]), [
+    ['rust-compiler', 'Rust compiler error E0308', {file:'src/main.rs', line:4, column:18}, 1],
+    ['rust-compiler', 'Rust compiler error E0425', {file:'src/lib.rs', line:12, column:5}, 2],
+    ['rust-compiler', 'Clippy lint bool_comparison denied', {file:'src/flags.rs', line:3, column:8}, 1],
+    ['rust-panic', 'Rust panic', {file:'src/parse.rs', line:27, column:9}, 1],
+    ['rust-panic', 'Rust panic', {file:'src/parse.rs', line:41, column:30}, 1],
+    ['rust-panic', 'Rust panic', {file:'src/bin/report.rs', line:18, column:13}, 1],
+  ]);
+  assert.equal(report.findings[0].steps[0], 'rustc --explain E0308');
+  assert.equal(report.findings[2].steps[0], 'cargo clippy --explain bool_comparison');
+  assert.deepEqual(report.findings.map(f => f.category), ['build', 'build', 'build', 'runtime', 'runtime', 'runtime']);
+  const output = cli(['analyze','-','--format','sarif','--fail-on-findings'], log);
+  assert.equal(output.status, 1);
+  const results = JSON.parse(output.stdout).runs[0].results;
+  assert.deepEqual(results.map(r => r.locations[0].physicalLocation.region), [
+    {startLine:4, startColumn:18}, {startLine:12, startColumn:5}, {startLine:3, startColumn:8},
+    {startLine:27, startColumn:9}, {startLine:41, startColumn:30}, {startLine:18, startColumn:13},
+  ]);
+  assert.doesNotMatch(output.stdout + JSON.stringify(report) + markdown(report),
+    /totl|three|enabled|parses_input|rejects_empty|left == right|unwrap|index out of bounds|could not compile/);
+});
+
+test('rustc --error-format=short is read; a header without a Rust location is not', () => {
+  assert.deepEqual(analyze('src/main.rs:4:18: error[E0308]: mismatched types\nsrc/lib.rs:2:1: error: expected item').findings
+    .map(f => [f.title, f.location]), [
+    ['Rust compiler error E0308', {file:'src/main.rs', line:4, column:18}],
+    ['Rust compilation failed', {file:'src/lib.rs', line:2, column:1}],
+  ]);
+  for (const log of [
+    'error: could not compile `demo` (lib) due to 2 previous errors',
+    'error[E0308]: mismatched types\n\n --> src/main.rs:4:18',
+    'error: invalid type: integer `1`, expected a string\n --> Cargo.toml:3:11',
+    "  thread 'main' panicked at src/main.rs:2:5:",
+  ]) assert.deepEqual(analyze(log).findings.filter(f => f.id.startsWith('rust-')), [], log);
+});
+
+test('Rust warnings, passing tests and quoted panics report nothing', () => {
+  const report = analyze(readFileSync(resolve('test/fixtures/rust-non-failures.txt'), 'utf8'));
+  assert.equal(report.recognized, false);
+  assert.deepEqual(report.findings, []);
+});
+
+test('C# compiler errors and .NET test failures are located once per file and line', () => {
+  const log = readFileSync(resolve('test/fixtures/dotnet-failures.txt'), 'utf8');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.title, f.location, f.occurrences]), [
+    ['dotnet-compiler', 'C# compiler error CS1002', {file:'/home/runner/work/shop/src/Shop/Program.cs', line:5, column:31}, 1],
+    ['dotnet-compiler', 'C# compiler error CS0103', {file:'/home/runner/work/shop/src/Shop/Cart.cs', line:18, column:20}, 2],
+    ['dotnet-compiler', 'C# compiler error CS0029', {file:'[path omitted]', line:42, column:9}, 1],
+    ['dotnet-test', '.NET test failed', {file:'/home/runner/work/shop/tests/Shop.Tests/CartTests.cs', line:15}, 1],
+    ['dotnet-test', '.NET test failed', {file:'/home/runner/work/shop/src/Shop/Pricing.cs', line:27}, 2],
+    ['dotnet-test', '.NET test failed', null, 1],
+  ]);
+  assert.deepEqual(report.findings.map(f => f.category), ['build', 'build', 'build', 'tests', 'tests', 'tests']);
+  const output = cli(['analyze','-','--format','sarif','--fail-on-findings'], log);
+  assert.equal(output.status, 1);
+  assert.doesNotMatch(output.stdout + JSON.stringify(report) + markdown(report),
+    /totl|Shop\.csproj|TargetFramework|Total_AddsItems|Parse_RejectsEmpty|Checkout_TimesOut|Values differ|FormatException|CS0168/);
+});
+
+test('MSBuild summary repeats count only for errors that were not already reported', () => {
+  const error = 'src/App/Program.cs(3,1): error CS1513: } expected [src/App/App.csproj]';
+  const once = analyze([error, '', 'Build FAILED.', '', error, '    0 Warning(s)', '    1 Error(s)'].join('\n'));
+  assert.deepEqual(once.findings.map(f => f.occurrences), [1]);
+  const summaryOnly = analyze(['Build FAILED.', error, '    1 Error(s)'].join('\n'));
+  assert.deepEqual(summaryOnly.findings.map(f => [f.id, f.location]), [['dotnet-compiler', {file:'src/App/Program.cs', line:3, column:1}]]);
+  const nextBuild = analyze([error, 'Build FAILED.', error, '    1 Error(s)', error].join('\n'));
+  assert.deepEqual(nextBuild.findings.map(f => f.occurrences), [2]);
+});
+
+test('a .NET test without a stack trace does not borrow the next test frame', () => {
+  const log = [
+    '  Failed App.Tests.First [1 s]',
+    '  Error Message:',
+    '   Test exceeded the timeout.',
+    '  Failed App.Tests.Second [2 ms]',
+    '  Stack Trace:',
+    '     at App.Tests.Second() in /src/App.Tests/SecondTests.cs:line 9',
+  ].join('\n');
+  assert.deepEqual(analyze(log).findings.map(f => f.location), [null, {file:'/src/App.Tests/SecondTests.cs', line:9}]);
+});
+
+test('.NET warnings, passing and skipped tests and lookalike lines report nothing', () => {
+  const report = analyze(readFileSync(resolve('test/fixtures/dotnet-non-failures.txt'), 'utf8'));
+  assert.equal(report.recognized, false);
+  assert.deepEqual(report.findings, []);
+});
+
+test('Terraform handles ANSI colors, .tfvars/.tf.json paths and omits unsafe paths', () => {
+  const log = [
+    '\x1b[31m│\x1b[0m \x1b[1m\x1b[31mError: Invalid value\x1b[0m',
+    '\x1b[31m│\x1b[0m',
+    '\x1b[31m│\x1b[0m   on envs/prod.tfvars line 4:',
+    '\x1b[31m╵\x1b[0m',
+    '│ Error: Unsupported block type',
+    '│   on stack.tf.json line 8, in resource "aws_instance" "web":',
+    '╵',
+    '│ Error: Invalid reference',
+    '│   on src/ação.tf line 3, in resource "null_resource" "demo":',
+    '╵',
+    '│ Error: Invalid reference',
+    '│   on ../outside.tf line 9, in resource "null_resource" "demo":',
+    '╵',
+  ].join('\n');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.location]), [
+    ['terraform', {file: 'envs/prod.tfvars', line: 4}],
+    ['terraform', {file: 'stack.tf.json', line: 8}],
+    ['terraform', {file: '[path omitted]', line: 3}],
+    ['terraform', {file: '[path omitted]', line: 9}],
+  ]);
+  assert.doesNotMatch(JSON.stringify(report) + markdown(report), /ação|outside\.tf|\x1b/);
+});
+
+test('Rust patterns stay linear on long lines', () => {
+  const start = performance.now();
+  for (const line of [
+    "thread 'a' panicked at '" + "', a".repeat(4000),
+    "thread 'a' panicked at ''', " + 'a'.repeat(16000),
+    'error: ' + 'a'.repeat(16000),
+    'a'.repeat(16000) + '.rs:1',
+  ]) analyze(line);
+  assert.ok(performance.now() - start < 2000);
+});
+
+test('.NET patterns stay linear on long lines', () => {
+  const start = performance.now();
+  analyze(['  Failed A.B [1 ms]', '   at ' + ' in a'.repeat(3000)].join('\n'));
+  analyze(['  Failed A.B [1 ms]', '   at ' + ' in a'.repeat(3000) + '.cs:line 1'].join('\n'));
+  analyze('a'.repeat(16000) + '.cs(1,1): error CS1002: x');
+  analyze('a('.repeat(8000));
+  analyze('  Failed x' + ' [1'.repeat(5000));
+  assert.ok(performance.now() - start < 2000);
 });
 
 test('TypeScript findings name the code and lead with a hint for common codes', () => {
