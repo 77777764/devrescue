@@ -1,0 +1,19 @@
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+/home/runner/work/shop/src/Shop/Cart.cs(7,13): warning CS0168: The variable 'unused' is declared but never used [/home/runner/work/shop/src/Shop/Shop.csproj]
+  Shop -> /home/runner/work/shop/src/Shop/bin/Debug/net8.0/Shop.dll
+
+Build succeeded.
+
+/home/runner/work/shop/src/Shop/Cart.cs(7,13): warning CS0168: The variable 'unused' is declared but never used [/home/runner/work/shop/src/Shop/Shop.csproj]
+    1 Warning(s)
+    0 Error(s)
+
+Test run for /home/runner/work/shop/tests/Shop.Tests/bin/Debug/net8.0/Shop.Tests.dll (.NETCoreApp,Version=v8.0)
+  Passed Shop.Tests.CartTests.Total_AddsItems [12 ms]
+  Skipped Shop.Tests.CartTests.Checkout_Slow [1 ms]
+  Passed Shop.Tests.CartTests.Failed_OrdersAreHidden [2 ms]
+
+Passed!  - Failed:     0, Passed:     2, Skipped:     1, Total:     3, Duration: 15 ms - Shop.Tests.dll (net8.0)
+info: Shop.Api[0] Request finished: Failed Shop.Orders [cancelled by client]
+docs/errors.md: Program.cs(5,31): error CS1002 is shown when a semicolon is missing.

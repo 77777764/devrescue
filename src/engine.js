@@ -24,6 +24,25 @@ const pytestFailed = /^FAILED\s+((?:[A-Za-z]:)?[^\s:][^:]*\.py)::(.+?)(?: - .*)?
 const pytestHeader = /^_{3,} (\S(?:.*\S)?) _{3,}$/;
 const pytestFrame = /^((?:[A-Za-z]:)?[^\s:][^:]*\.py):([1-9]\d{0,8}): ?(?:in \S+|[A-Za-z_][\w.]*)?[ \t]*$/;
 const goFrame = /^[ \t]+((?:[A-Za-z]:)?[^\s:][^:]*\.go):([1-9]\d{0,8})(?: \+0x[\da-f]+)?$/;
+// Terraform 0.15+ / OpenTofu prints box-drawing "│ Error:" blocks; older or
+// stripped logs use plain "Error:" followed by "on <file>.tf line <N>".
+const terraformError = /^[ \t]*(?:│[ \t]*)?Error:[ \t]+\S/;
+const terraformBoxError = /^[ \t]*│[ \t]*Error:[ \t]+\S/;
+const terraformLocation = /^[ \t]*│?[ \t]+on[ \t]+((?:[A-Za-z]:)?[^\s,][^,\r\n]*?\.(?:tf|tf\.json|tfvars(?:\.json)?))[ \t]+line[ \t]+([1-9]\d{0,8})(?:,[ \t]+in[ \t]+.*|:[ \t]*|[ \t]*)$/;
+// rustc prints "error[E0308]: ..." and then " --> file.rs:line:col" on the next
+// line; --error-format=short puts the location before the header instead.
+const rustError = /^error(?:\[(E\d{4})\])?: \S|^((?:[A-Za-z]:)?[^\s:][^:]*\.rs):([1-9]\d{0,8}):([1-9]\d{0,8}): error(?:\[(E\d{4})\])?: \S/;
+const rustArrow = /^ *--> ((?:[A-Za-z]:)?[^\s:][^:]*\.rs):([1-9]\d{0,8}):([1-9]\d{0,8})$/;
+// Rust 1.73+ ends the line with the location; older versions quote the message first.
+const rustPanic = /^thread '[^'\n]*' panicked at (?:'.*', )?((?:[A-Za-z]:)?[^\s:'][^:']*\.rs):([1-9]\d{0,8}):([1-9]\d{0,8}):?$/;
+// MSBuild prints "File.cs(line,col): error CS1002: ...", optionally after a "1>"
+// node prefix and before a "[project.csproj]" suffix.
+const csharpError = /^\s*(?:\d{1,4}>)?((?:[A-Za-z]:)?[^\s:(][^:(]*\.cs)\(([1-9]\d{0,8}),([1-9]\d{0,8})(?:,\d{1,9},\d{1,9})?\): error (CS\d{4}): /;
+// vstest prints "Failed Name [12 ms]", where a Theory name can contain spaces,
+// then the stack trace with "in File.cs:line N" frames.
+const dotnetResult = /^\s*(?:Passed|Failed|Skipped) \S.* \[(?:< ?)?\d[^\]\n]{0,30}\]$/;
+const dotnetFailed = /^\s*Failed \S.* \[(?:< ?)?\d[^\]\n]{0,30}\]$/;
+const dotnetFrame = /^\s*at .+ in ((?:[A-Za-z]:)?[^:\n]*\.cs):line ([1-9]\d{0,8})$/;
 export const rules = [
   rule('npm-peer', /\bERESOLVE\b|unable to resolve dependency tree/i, 'Dependency versions conflict', 'The package manager could not satisfy the dependency graph. Inspect peer ranges before changing versions.', ['npm --version', 'npm ls --all', 'git diff -- package.json package-lock.json'], 'dependencies'),
   rule('pnpm-lock', /\bERR_PNPM_OUTDATED_LOCKFILE\b/, 'pnpm lockfile is out of date', 'A frozen install requires pnpm-lock.yaml to match the workspace manifests.', ['pnpm --version', 'git diff -- package.json pnpm-lock.yaml'], 'dependencies'),
@@ -53,6 +72,11 @@ export const rules = [
   rule('go-build', /^((?:[A-Za-z]:)?[^\s:][^:\t]*\.go):([1-9]\d{0,8}):([1-9]\d{0,8}):[ \t]+(?!(?:warning|note|info):)\S/, 'Go build diagnostic', 'Later compiler errors can follow from the first diagnostic.', ['Check the names and types at the reported file, line and column against their declarations.', 'go build <package>'], 'build'),
   rule('go-test', goTest, 'Go test failed', 'Go reported a failing test or subtest.', ['Review the assertion and the test input at the reported line.', 'go test -run <TestName> -v <package>'], 'tests'),
   rule('go-panic', /^panic: \S/, 'Go panic', 'A panic interrupted the running goroutine.', ['Inspect the first application frame and the values passed to that call.', 'Reproduce the panic locally with the same input and Go version.'], 'runtime'),
+  rule('terraform', terraformError, 'Terraform command failed', 'Terraform reported a configuration, plan, apply or provider error. The linked line points to the reported .tf block when present.', ['terraform validate', 'Inspect the reported .tf file and line, then rerun terraform plan before applying changes.'], 'infrastructure'),
+  rule('rust-compiler', rustError, 'Rust compilation failed', 'rustc rejected the code at the reported location. Later errors can follow from the first one.', ['cargo check', 'Fix the first error at the reported location, then rebuild.'], 'build'),
+  rule('rust-panic', rustPanic, 'Rust panic', 'A Rust thread panicked at the reported location; under cargo test, the test running on that thread failed.', ['Rerun with RUST_BACKTRACE=1 to print the call stack, for example RUST_BACKTRACE=1 cargo test <test_name>.', 'Inspect the values used at the reported line.'], 'runtime'),
+  rule('dotnet-compiler', csharpError, 'C# compilation failed', 'The C# compiler rejected the code at the reported location. Later errors can follow from the first one.', ['dotnet build', 'Fix the first error at the reported location, then rebuild.'], 'build'),
+  rule('dotnet-test', dotnetFailed, '.NET test failed', 'dotnet test reported a failing test. The linked line is the first stack frame with a source location, where the test stopped; it is not necessarily the root cause.', ['Rerun only the failing test, for example dotnet test --filter "FullyQualifiedName~<TestName>".', 'Inspect the values at the linked line and recent changes to the code under test.'], 'tests'),
 ];
 const omittedPath = '[path omitted]';
 const privateKeys = new WeakMap();
@@ -136,6 +160,55 @@ function goPanicLocation(lines, i) {
   return null;
 }
 
+// Box-drawing "│ Error:" is unambiguously Terraform/OpenTofu, even without a
+// source line (for example backend or state-lock errors). Plain "Error:" needs
+// a Terraform "on <file>.tf line <N>" line nearby so generic errors do not match.
+function terraformErrorLocation(lines, i) {
+  const boxed = terraformBoxError.test(lines[i]);
+  const limit = Math.min(lines.length, i + (boxed ? 13 : 7));
+  for (let j = i + 1; j < limit; j++) {
+    const row = lines[j];
+    if (boxed) {
+      if (/^[ \t]*[╵╷]/.test(row) || /^[ \t]*│[ \t]*(?:Error|Warning):[ \t]/.test(row)) break;
+      if (!/^[ \t]*│/.test(row) && row.trim() !== '') break;
+    } else {
+      if (/^[ \t]*(?:Error|Warning):[ \t]/.test(row)) break;
+    }
+    const match = terraformLocation.exec(row);
+    if (match) return {file: match[1], line: Number(match[2])};
+  }
+  return boxed ? null : undefined;
+}
+
+// rustc names an error code in the header. Clippy names the lint in the notes
+// of the same diagnostic, which ends at a blank line.
+function rustDetails(lines, i, code, base) {
+  if (code) return {title: `Rust compiler error ${code}`, cause: base.cause, steps: [`rustc --explain ${code}`, ...base.steps]};
+  for (let j = i + 1; j <= i + 60 && lines[j]?.trim(); j++) {
+    const lint = /\bclippy::([a-z][a-z0-9_-]{0,63})\b/.exec(lines[j]);
+    if (!lint) continue;
+    const name = lint[1].replace(/-/g, '_');
+    return {
+      title: `Clippy lint ${name} denied`,
+      cause: 'A Clippy lint set to deny, for example by -D warnings, rejected the code at the reported location.',
+      steps: [`cargo clippy --explain ${name}`, 'Change the code as the lint suggests, or allow the lint where it does not apply and say why.'],
+    };
+  }
+  return base;
+}
+
+// The first frame with a source location is where the test stopped. Stop at the
+// next test result so another test's trace is never used.
+function dotnetTestLocation(lines, i) {
+  for (let j = i + 1; j < lines.length && j <= i + 200; j++) {
+    if (dotnetResult.test(lines[j]) || /^(?:Passed|Failed)!\s/.test(lines[j])) break;
+    // Check the cheap suffix first; the frame pattern backtracks over each " in ".
+    const frame = /:line \d{1,9}$/.test(lines[j]) && dotnetFrame.exec(lines[j]);
+    if (frame) return {file: frame[1], line: Number(frame[2])};
+  }
+  return null;
+}
+
 // Only skip a timed summary directly after the corresponding test output.
 // Benchmarks may print both coverage and an exit status after FAIL.
 function endsGoFailure(lines, i, kind) {
@@ -171,8 +244,12 @@ export function analyze(input) {
     pytestSections.set(key, pytestSections.has(key) ? null : section);
   }
   let pytestSection = null;
+  // MSBuild repeats each error between "Build FAILED." and "N Error(s)".
+  let msbuildSummary = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    if (line === 'Build FAILED.') msbuildSummary = true;
+    else if (/^\s*\d+ Error\(s\)$/.test(line)) msbuildSummary = false;
     if (line.startsWith('=== ')) {
       runningTest = /^=== (?:RUN|CONT|NAME)\s+(\S+)/.exec(line)?.[1];
       if (runningTest && line.startsWith('=== RUN')) goLocations.delete(runningTest);
@@ -249,11 +326,25 @@ export function analyze(input) {
         location = goPanicLocation(lines, i);
         if (location === undefined) continue;
         goRuntimeFailure = r.id;
+      } else if (r.id === 'rust-compiler') {
+        const at = match[2] ? match.slice(2, 5) : rustArrow.exec(lines[i+1])?.slice(1, 4);
+        if (!at) continue;
+        location = {file: at[0], line: Number(at[1]), column: Number(at[2])};
+      } else if (r.id === 'rust-panic') {
+        location = {file: match[1], line: Number(match[2]), column: Number(match[3])};
+      } else if (r.id === 'dotnet-compiler') {
+        location = {file: match[1], line: Number(match[2]), column: Number(match[3])};
+        if (msbuildSummary && findings.has(findingKey({id: r.id, location}))) continue;
+      } else if (r.id === 'dotnet-test') {
+        location = dotnetTestLocation(lines, i);
       } else if (r.id === 'pytest-failure') {
         // The header spells "file::Class::test" as "Class.test".
         const name = match[2].replace(/::/g, '.');
         const section = pytestSections.get(match[1] + '\0' + name) ?? pytestSections.get(name);
         location = section?.location ?? null;
+      } else if (r.id === 'terraform') {
+        location = terraformErrorLocation(lines, i);
+        if (location === undefined) continue;
       } else if (r.id === 'test-failure') {
         if (pytestFailed.test(line)) continue;
         const buildSummary = /^FAIL\t(\S+)\s+\[build failed\]$/.exec(line);
@@ -270,7 +361,9 @@ export function analyze(input) {
           if (repeated) continue;
         }
       }
-      const detail = r.id === 'docker-build' ? dockerBuildDetails(line, r) : r;
+      const detail = r.id === 'docker-build' ? dockerBuildDetails(line, r)
+        : r.id === 'rust-compiler' ? rustDetails(lines, i, match[1] || match[5], r)
+        : r.id === 'dotnet-compiler' ? {...r, title: `C# compiler error ${match[4]}`} : r;
       // GCC and Clang report the same missing include from different translation units.
       const header = cpp && cpp[4].match(/^(?:'([^']+)' file not found|(.+): No such file or directory)$/);
       const key = header ? JSON.stringify([r.id, 'include', header[1] || header[2]]) : findingKey({id:r.id, location});
