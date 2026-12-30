@@ -2,7 +2,7 @@ import { constants } from 'node:fs';
 import { lstat, mkdir, open } from 'node:fs/promises';
 import path from 'node:path';
 
-export async function checkedPath(file, workspace, {allowMissing = false, allowMissingParents = false} = {}) {
+export async function checkedPath(file, workspace, allowMissing = false) {
   if (!file || /[\x00-\x1f\x7f]/.test(file) || file.split(/[\\/]/).includes('..') ||
       /^(?:[\\/]{2}|[A-Za-z]:(?![\\/]))/.test(file) ||
       (process.platform !== 'win32' && /^(?:[A-Za-z]:|\\)/.test(file)) ||
@@ -19,7 +19,7 @@ export async function checkedPath(file, workspace, {allowMissing = false, allowM
     try {
       if ((await lstat(p)).isSymbolicLink()) throw new Error('Symlink paths are not supported.');
     } catch (error) {
-      if (error.code !== 'ENOENT' || !(allowMissingParents || (allowMissing && p === target))) throw error;
+      if (error.code !== 'ENOENT' || !(allowMissing === 'parents' || (allowMissing && p === target))) throw error;
     }
   }
   return target;
@@ -48,7 +48,7 @@ export async function readText(file, limit, workspace) {
 }
 
 export async function appendSummary(file, text) {
-  const target = await checkedPath(file, null, {allowMissing: true});
+  const target = await checkedPath(file, null, true);
   try {
     if (!(await lstat(target)).isFile()) throw new Error('Invalid summary file.');
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -62,9 +62,9 @@ export async function appendSummary(file, text) {
 
 export async function writeReport(file, text, workspace) {
   if (/[\\/]$/.test(file)) throw new Error('Expected a file path.');
-  const target = await checkedPath(file, workspace, {allowMissingParents: true});
+  const target = await checkedPath(file, workspace, 'parents');
   await mkdir(path.dirname(target), {recursive: true});
-  await checkedPath(file, workspace, {allowMissing: true});
+  await checkedPath(file, workspace, true);
   const handle = await open(target, 'wx', 0o600);
   try {
     await handle.writeFile(text, 'utf8');
