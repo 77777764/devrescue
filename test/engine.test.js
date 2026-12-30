@@ -15,7 +15,7 @@ test('secrets are removed before diagnostics and exports',()=>{
  assert.equal(analyze(raw).findings[0].id,'port');
 });
 test('all supported rule families have executable fixtures',()=>{
- const samples=['npm error ERESOLVE','npm ci requires lock sync','Missing script: test','Cannot find module x','ModuleNotFoundError: No module named x','ImportError: cannot import name x','error TS1234: x','EADDRINUSE','ENOSPC','OOMKilled','EACCES','Cannot connect to the Docker daemon','exec format error','ERROR [builder 4/6] RUN npm ci','password authentication failed','relation "foo" does not exist','ECONNREFUSED 5432','ENOTFOUND','CERT_HAS_EXPIRED','CONFLICT (content)','FAIL test'];
+ const samples=['npm error ERESOLVE','ERR_PNPM_OUTDATED_LOCKFILE','YN0028: The lockfile would have been modified','npm ci requires lock sync','Missing script: test','Cannot find module x','ModuleNotFoundError: No module named x','ImportError: cannot import name x','error TS1234: x','EADDRINUSE','ENOSPC','OOMKilled','EACCES','Cannot connect to the Docker daemon','exec format error','ERROR [builder 4/6] RUN npm ci','password authentication failed','relation "foo" does not exist','ECONNREFUSED 5432','ENOTFOUND','CERT_HAS_EXPIRED','CONFLICT (content)','FAIL test'];
  assert.equal(samples.length,rules.length);samples.forEach((s,i)=>assert.ok(analyze(s).findings.some(f=>f.id===rules[i].id),rules[i].id));
 });
 test('unknown logs are not claimed healthy and oversized logs fail',()=>{
@@ -210,4 +210,19 @@ test('an unfinished terminal title preserves later diagnostics and their log lin
   for (const terminator of ['\x07', '\x1b\\']) {
     assert.equal(sanitize('left\x1b]0;title' + terminator + 'right'), 'leftright');
   }
+});
+
+test('install diagnostics suggest read-only checks for each package manager', () => {
+  const fixture = name => readFileSync(resolve('test/fixtures', name), 'utf8');
+  const {findings} = analyze(fixture('install-errors.txt'));
+  assert.deepEqual(findings.map(f => f.id), ['npm-peer', 'pnpm-lock', 'yarn-lock']);
+  assert.equal(findings[0].occurrences, 2);
+  for (const [index, manager] of ['npm', 'pnpm', 'yarn'].entries()) {
+    const finding = findings[index];
+    assert.equal(finding.category, 'dependencies');
+    assert.ok(finding.steps.includes(manager + ' --version'));
+    assert.ok(finding.steps.every(step => step.endsWith(' --version') || step.startsWith('git diff -- ') || step === 'npm ls --all'));
+    assert.equal(finding.automaticFix, false);
+  }
+  assert.deepEqual(analyze(fixture('install-notes.txt')).findings, []);
 });

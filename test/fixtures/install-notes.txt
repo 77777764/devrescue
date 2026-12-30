@@ -1,0 +1,4 @@
+README: ERR_PNPM_OUTDATED_LOCKFILE_EXAMPLE
+➤ YN0028: │ A different diagnostic
+➤ YN0000: │ The lockfile would have been modified
+Checking PRERESOLVE hook
