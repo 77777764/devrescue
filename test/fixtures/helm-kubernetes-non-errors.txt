@@ -1,0 +1,15 @@
++ helm lint ./charts/shop
+==> Linting ./charts/shop
+[INFO] Chart.yaml: icon is recommended
+[WARNING] templates/deployment.yaml: object name does not conform to Kubernetes naming requirements
+
+1 chart(s) linted, 0 chart(s) failed
++ helm template shop ./charts/shop
+---
+# Source: shop/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
++ kubectl apply --dry-run=server -f k8s/
+deployment.apps/shop configured (server dry run)
+service/shop unchanged (server dry run)
+info: the docs explain "template: x.yaml:1:2: executing" messages

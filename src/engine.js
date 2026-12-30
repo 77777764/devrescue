@@ -24,6 +24,33 @@ const pytestFailed = /^FAILED\s+((?:[A-Za-z]:)?[^\s:][^:]*\.py)::(.+?)(?: - .*)?
 const pytestHeader = /^_{3,} (\S(?:.*\S)?) _{3,}$/;
 const pytestFrame = /^((?:[A-Za-z]:)?[^\s:][^:]*\.py):([1-9]\d{0,8}): ?(?:in \S+|[A-Za-z_][\w.]*)?[ \t]*$/;
 const goFrame = /^[ \t]+((?:[A-Za-z]:)?[^\s:][^:]*\.go):([1-9]\d{0,8})(?: \+0x[\da-f]+)?$/;
+const typescriptError = /error (TS\d{1,5}):/;
+// Jest prints a "● suite › test" block per failure; Vitest prints " FAIL  file > suite > test"
+// or, for a file that failed to load, " FAIL  file [ file ]".
+const jsTestFailure = /^\s{1,8}● (?!Console$)\S|^ ?FAIL {1,2}\S+(?: > .*\S| \[ .*\S \])$/;
+const jsTestEnd = /^\s{1,8}● |^(?:FAIL|PASS)\s|^ ?FAIL {1,2}\S|^Test Suites:|^ Test Files |^\s*⎯{3,}|^Summary of all failing tests$/;
+const jestFrame = /^\s+at (?:.*? \()?((?:[A-Za-z]:)?[^\s():]+):([1-9]\d{0,8}):(\d{1,9})\)?$/;
+const vitestFrame = /^\s*❯ (?:\S+ )?((?:[A-Za-z]:)?[^\s:]+):([1-9]\d{0,8}):(\d{1,9})$/;
+// Maven prints "[ERROR] /path/File.java:[line,col] message" ("/C:/..." on Windows),
+// javac under Gradle "File.java:line: error: message", and Kotlin
+// "e: file:///path/File.kt:line:col message" or, before 2.0, "e: /path/File.kt: (line, col): message".
+const mavenError = /^\[ERROR\] (?:\/(?=[A-Za-z]:))?((?:[A-Za-z]:)?[^\s:[][^:[]*\.(?:java|kt|scala|groovy)):\[([1-9]\d{0,8}),(\d{1,9})\] \S/;
+const javacError = /^((?:[A-Za-z]:)?[^\s:][^:]*\.java):([1-9]\d{0,8}): error: \S/;
+const kotlinError = /^e: (?:file:\/\/(?:\/(?=[A-Za-z]:))?)?((?:[A-Za-z]:)?[^\s:][^:]*\.kts?)(?::([1-9]\d{0,8}):(\d{1,9}) |: \(([1-9]\d{0,8}), (\d{1,9})\): )\S/;
+const jvmCompilerError = new RegExp([mavenError, javacError, kotlinError].map(r => r.source).join('|'));
+const jvmDependency = /^\s*> Could not (?:find|resolve) [\w.-]+:[\w.-]+(?::[\w.+\[\](),-]+)?\.?$|^\[ERROR\] Failed to execute goal on project \S+: Could not resolve dependencies for project /;
+const jvmBuildFailed = /^FAILURE: Build failed with an exception\.$|^\[(?:INFO|ERROR)\] BUILD FAILURE$/;
+// helm template, install and lint report Go template errors as
+// "template: chart/templates/file.yaml:line:col: executing ...".
+const helmTemplate = /^(?:Error: (?:[A-Z ]+ FAILED: )?|\[ERROR\] \S+: )template: ([^\s:]+\.(?:ya?ml|tpl|txt|json)):([1-9]\d{0,8}):(\d{1,9}): executing /;
+// kubectl parses a manifest file directly, so its YAML line belongs to that file.
+const kubectlParse = /^error: error parsing ([^\s:]+\.ya?ml): error converting YAML to JSON: yaml: line ([1-9]\d{0,8}):/;
+const kubernetesManifest = new RegExp([
+  kubectlParse.source,
+  String.raw`^error: error validating "[^"\n]*": error validating data: `,
+  String.raw`^Error from server \(BadRequest\): .*\bstrict decoding error: unknown field `,
+  String.raw`^\[ERROR\] [^\s:]+\.ya?ml: unable to parse YAML: `,
+].join('|'));
 // Terraform 0.15+ / OpenTofu prints box-drawing "│ Error:" blocks; older or
 // stripped logs use plain "Error:" followed by "on <file>.tf line <N>".
 const terraformError = /^[ \t]*(?:│[ \t]*)?Error:[ \t]+\S/;
@@ -43,16 +70,22 @@ const csharpError = /^\s*(?:\d{1,4}>)?((?:[A-Za-z]:)?[^\s:(][^:(]*\.cs)\(([1-9]\
 const dotnetResult = /^\s*(?:Passed|Failed|Skipped) \S.* \[(?:< ?)?\d[^\]\n]{0,30}\]$/;
 const dotnetFailed = /^\s*Failed \S.* \[(?:< ?)?\d[^\]\n]{0,30}\]$/;
 const dotnetFrame = /^\s*at .+ in ((?:[A-Za-z]:)?[^:\n]*\.cs):line ([1-9]\d{0,8})$/;
+// esbuild prints "✘ [ERROR] message" (X without Unicode), then an indented
+// "file:line:col:" line; Vite's esbuild transform prints "file:line:col: ERROR: message".
+const esbuildError = /^\s*(?:✘|X) \[ERROR\] (?!Could not resolve\b)\S|^((?:[A-Za-z]:)?[^\s:][^:\n]*\.(?:[cm]?[jt]sx?|vue|svelte|css|scss|sass|less)):([1-9]\d{0,8}):(\d{1,9}): ERROR: \S/;
+const esbuildLocation = /^\s+((?:[A-Za-z]:)?[^\s:][^:\n]*):([1-9]\d{0,8}):(\d{1,9}):$/;
+// webpack names the module and its position above "Module not found".
+const webpackHeader = /^ERROR in (\S+) ([1-9]\d{0,8}):(\d{1,9})(?:-\d{1,9})?$/;
 export const rules = [
   rule('npm-peer', /\bERESOLVE\b|unable to resolve dependency tree/i, 'Dependency versions conflict', 'The package manager could not satisfy the dependency graph. Inspect peer ranges before changing versions.', ['npm --version', 'npm ls --all', 'git diff -- package.json package-lock.json'], 'dependencies'),
   rule('pnpm-lock', /\bERR_PNPM_OUTDATED_LOCKFILE\b/, 'pnpm lockfile is out of date', 'A frozen install requires pnpm-lock.yaml to match the workspace manifests.', ['pnpm --version', 'git diff -- package.json pnpm-lock.yaml'], 'dependencies'),
   rule('yarn-lock', /\bYN0028:\s*(?:│\s*)?The lockfile would have been modified\b/i, 'Yarn would modify the lockfile', 'An immutable install would change yarn.lock. Check the Yarn version and manifest changes.', ['yarn --version', 'git diff -- package.json yarn.lock'], 'dependencies'),
   rule('npm-lock', /npm ci.{0,512}(?:lock|sync)|package\.json and package-lock\.json.{0,512}sync|EUSAGE.{0,512}npm ci/i, 'Lockfile and manifest disagree', 'npm ci requires a synchronized package-lock.json.', ['Run npm install with the project Node/npm versions, review both manifest and lockfile diffs, then npm ci.'], 'dependencies'),
   rule('npm-script', /Missing script:/i, 'Requested npm script is absent', 'The requested script is not defined in this package.', ['npm run', 'Check the working directory and define or select the intended script.'], 'dependencies'),
-  rule('js-module', /Cannot find module|ERR_MODULE_NOT_FOUND|Module not found.{0,512}(?:resolve|find)/i, 'Module cannot be resolved', 'A dependency, path, filename case or build output may be missing.', ['Check the exact import and filename case.', 'Restore dependencies using the committed lockfile and correct package manager.'], 'dependencies'),
+  rule('js-module', /Cannot find module|ERR_MODULE_NOT_FOUND|Module not found.{0,512}(?:resolve|find)|\[vite\]: Rollup failed to resolve import\b|^\s*(?:✘|X) \[ERROR\] Could not resolve\b/i, 'Module cannot be resolved', 'A dependency, path, filename case or build output may be missing.', ['Check the exact import and filename case.', 'Restore dependencies using the committed lockfile and correct package manager.'], 'dependencies'),
   rule('python-module', /ModuleNotFoundError: No module named/i, 'Python module is unavailable', 'The active interpreter cannot import this module. Import names can differ from distribution names.', ['python -m pip --version', 'Activate the project virtual environment, then install its declared requirements.'], 'dependencies'),
   rule('python-import', /ImportError: cannot import name/i, 'Python import is incompatible', 'Possible circular import, renamed symbol or incompatible installed version.', ['Inspect the importing file and installed version.', 'Compare declared requirements with the environment.'], 'dependencies'),
-  rule('typescript', /error TS\d+:/, 'TypeScript compilation failed', 'The compiler diagnostic identifies the constraint that failed.', ['npx tsc --noEmit', 'Use the diagnostic and source location to update the type or implementation; rerun tests.'], 'build'),
+  rule('typescript', typescriptError, 'TypeScript compilation failed', 'The compiler diagnostic identifies the constraint that failed.', ['npx tsc --noEmit', 'Use the diagnostic and source location to update the type or implementation; rerun tests.'], 'build'),
   rule('port', /EADDRINUSE|address already in use/i, 'Port is already occupied', 'Another process is listening on the requested address.', ['Find the port owner using your OS process tools.', 'Stop the known process or choose an unused port; do not kill arbitrary processes.']),
   rule('disk', /ENOSPC|no space left on device/i, 'Disk space or watcher limit exhausted', 'ENOSPC can mean disk capacity, inodes, or a file watcher quota.', ['df -h', 'df -i', 'Check watcher limits and generated files before deleting anything.']),
   rule('memory', /heap out of memory|JavaScript heap out of memory|OOMKilled|out of memory|exit code:?\s*137/i, 'Process exceeded available memory', 'Memory pressure or an OOM kill may have terminated the process.', ['Inspect runner/container memory limits and peak usage.', 'Reduce build concurrency before increasing the memory limit.']),
@@ -77,6 +110,13 @@ export const rules = [
   rule('rust-panic', rustPanic, 'Rust panic', 'A Rust thread panicked at the reported location; under cargo test, the test running on that thread failed.', ['Rerun with RUST_BACKTRACE=1 to print the call stack, for example RUST_BACKTRACE=1 cargo test <test_name>.', 'Inspect the values used at the reported line.'], 'runtime'),
   rule('dotnet-compiler', csharpError, 'C# compilation failed', 'The C# compiler rejected the code at the reported location. Later errors can follow from the first one.', ['dotnet build', 'Fix the first error at the reported location, then rebuild.'], 'build'),
   rule('dotnet-test', dotnetFailed, '.NET test failed', 'dotnet test reported a failing test. The linked line is the first stack frame with a source location, where the test stopped; it is not necessarily the root cause.', ['Rerun only the failing test, for example dotnet test --filter "FullyQualifiedName~<TestName>".', 'Inspect the values at the linked line and recent changes to the code under test.'], 'tests'),
+  rule('esbuild-error', esbuildError, 'esbuild build error', 'esbuild, run directly or by Vite, rejected the source at the reported location.', ['Fix the syntax or unsupported construct at the reported location.', 'Rebuild with the same bundler version and target settings.'], 'build'),
+  rule('js-test-failure', jsTestFailure, 'JavaScript test failed', 'Jest or Vitest reported a failing test. The linked line is the first application frame of the failure, where it stopped; it is not necessarily the root cause.', ['Rerun only the failing test file and inspect the assertion at the linked line.', 'Compare the linked code with recent changes to the code under test.'], 'tests'),
+  rule('jvm-compiler', jvmCompilerError, 'Java compilation failed', 'javac or kotlinc rejected the code at the reported location. Later errors can follow from the first one.', ['Fix the first error at the reported location, then rebuild.', 'Rebuild with the same JDK and build tool version the CI uses.'], 'build'),
+  rule('jvm-dependency', jvmDependency, 'Java dependency could not be resolved', 'Gradle or Maven could not find or download a declared dependency.', ['Check the coordinates and version in the build file, and that the repository that hosts the artifact is configured and reachable.', 'Rerun with --refresh-dependencies (Gradle) or -U (Maven) only after checking the coordinates.'], 'dependencies'),
+  rule('jvm-build-failed', jvmBuildFailed, 'Java build failed', 'The build tool reported a failure without a compiler or dependency error that DevRescue recognizes.', ['Read the "What went wrong" section (Gradle) or the first [ERROR] lines (Maven) above this line.', 'Rerun with --stacktrace (Gradle) or -e (Maven) to see the full cause.'], 'build'),
+  rule('helm-template', helmTemplate, 'Helm template failed to render', 'A Helm template could not be rendered at the reported location, often because a value it reads is missing or has another type.', ['helm template <chart> --debug', 'Check the value the template reads at the reported line; set it in values.yaml, or guard it with default or required.'], 'infrastructure'),
+  rule('kubernetes-manifest', kubernetesManifest, 'Kubernetes manifest is invalid', 'kubectl or Helm rejected a manifest that does not parse as YAML or does not match the API schema.', ['kubectl apply --dry-run=server -f <manifest>', 'Compare the reported field with the API schema, for example kubectl explain deployment.spec.template.spec.containers.'], 'infrastructure'),
 ];
 const omittedPath = '[path omitted]';
 const privateKeys = new WeakMap();
@@ -84,8 +124,10 @@ function exportPath(name) {
   return name.length <= 240 && /^[a-zA-Z0-9_./@ +\\-]+$/.test(name) &&
     !name.split(/[\\/]/).includes('..') && name === sanitize(name) ? name : omittedPath;
 }
-function findingKey({id, location}) {
-  return JSON.stringify([id, location?.file, location?.line]);
+function findingKey({id, location, title}) {
+  const parts = [id, location?.file, location?.line];
+  if (id === 'typescript') parts.push(title);
+  return JSON.stringify(parts);
 }
 function exportFinding([key, finding]) {
   // Keep comparison identity out of JSON, Markdown and the public finding object.
@@ -133,6 +175,56 @@ function dockerBuildDetails(line, base) {
     };
   }
   return {title: base.title, cause: base.cause, steps: base.steps};
+}
+// Hints for frequent tsc codes. Other codes keep the rule's generic steps.
+const typescriptHints = new Map([
+  ['TS2307', 'Check the import path and filename case, install the package, or add its @types package.'],
+  ['TS2304 TS2552', 'Import or declare the name, or add its library to compilerOptions.lib or types.'],
+  ['TS2322 TS2345', 'Compare the value with the declared type at the reported location, then change the value or the declaration, or add a type check.'],
+  ['TS2339', 'Check the property name and the declared type of the object; narrow a union type before reading the property.'],
+  ['TS2531 TS2532 TS18047 TS18048', 'Handle null or undefined before use, for example with a check or optional chaining.'],
+  ['TS7006', 'Annotate the parameter type.'],
+].flatMap(([codes, hint]) => codes.split(' ').map((code) => [code, hint])));
+function typescriptDetails(line, base) {
+  const code = typescriptError.exec(line)[1];
+  const hint = typescriptHints.get(code);
+  return {title: `TypeScript error ${code}`, cause: base.cause, steps: hint ? [hint, ...base.steps] : base.steps};
+}
+// esbuild's location line follows the header, sometimes after a blank line.
+// Its columns are 0-based; findings use 1-based columns like the compilers.
+function esbuildFrame(lines, i) {
+  for (let j = i + 1; j <= i + 2 && j < lines.length; j++) {
+    const at = esbuildLocation.exec(lines[j]);
+    if (at) return {file: at[1], line: Number(at[2]), column: Number(at[3]) + 1};
+    if (lines[j].trim()) break;
+  }
+  return null;
+}
+// The first application frame of the block: skip node_modules and Node internals.
+function jsTestLocation(lines, i, vitest) {
+  for (let j = i + 1; j < lines.length && j <= i + 200 && !jsTestEnd.test(lines[j]); j++) {
+    const frame = /:\d{1,9}:\d{1,9}\)?$/.test(lines[j]) && (vitest ? vitestFrame : jestFrame).exec(lines[j]);
+    if (frame && !/(?:^|[\\/])node_modules[\\/]|^node:|^internal[\\/]/.test(frame[1]))
+      return {file: frame[1], line: Number(frame[2]), column: Number(frame[3])};
+  }
+  return null;
+}
+function jsTestDetails(line, vitest, base) {
+  const tool = vitest ? 'Vitest' : 'Jest';
+  const suite = vitest ? / \[ .*\S \]$/.test(line) : /● Test suite failed to run$/.test(line);
+  return {
+    title: suite ? `${tool} test file failed to run` : `${tool} test failed`,
+    cause: base.cause,
+    steps: [vitest ? 'npx vitest run <test file> -t "<test name>"' : 'npx jest <test file> -t "<test name>"', ...base.steps],
+  };
+}
+// Jest prints a FAIL line per file before its "●" blocks.
+function jestFileHasBlocks(lines, i) {
+  for (let j = i + 1; j < lines.length && j <= i + 400; j++) {
+    if (/^\s{1,8}● (?!Console$)\S/.test(lines[j])) return true;
+    if (/^(?:FAIL|PASS)\s|^Test Suites:/.test(lines[j])) return false;
+  }
+  return false;
 }
 function goTestLocation(line) {
   const m = /^[ \t]+((?:[A-Za-z]:)?[^\s:][^:\t]*\.go):([1-9]\d{0,8}):(?:\s|$)/.exec(line);
@@ -246,10 +338,23 @@ export function analyze(input) {
   let pytestSection = null;
   // MSBuild repeats each error between "Build FAILED." and "N Error(s)".
   let msbuildSummary = false;
+  // After "error during build:" Vite prints the error it already reported again.
+  let viteRepeat = false;
+  // Inside a Jest or Vitest failure block; Jest repeats every block in its summary.
+  let jsTestBlock = false, jestSummary = false;
+  // Maven repeats each compiler error between "Failed to execute goal" and "-> [Help 1]".
+  let mavenSummary = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (line === 'Build FAILED.') msbuildSummary = true;
     else if (/^\s*\d+ Error\(s\)$/.test(line)) msbuildSummary = false;
+    if (line === 'error during build:') viteRepeat = true;
+    else if (/^vite v\d/.test(line)) viteRepeat = false;
+    if (jsTestEnd.test(line)) jsTestBlock = false;
+    if (line === 'Summary of all failing tests') jestSummary = true;
+    else if (line.startsWith('Test Suites:')) jestSummary = false;
+    if (/^\[ERROR\] Failed to execute goal .*: Compilation failure/.test(line)) mavenSummary = true;
+    else if (line === '[ERROR] -> [Help 1]') mavenSummary = false;
     if (line.startsWith('=== ')) {
       runningTest = /^=== (?:RUN|CONT|NAME)\s+(\S+)/.exec(line)?.[1];
       if (runningTest && line.startsWith('=== RUN')) goLocations.delete(runningTest);
@@ -337,6 +442,36 @@ export function analyze(input) {
         if (msbuildSummary && findings.has(findingKey({id: r.id, location}))) continue;
       } else if (r.id === 'dotnet-test') {
         location = dotnetTestLocation(lines, i);
+      } else if (r.id === 'js-module') {
+        // TS2307 says "Cannot find module" too; the typescript finding covers it.
+        if (typescriptError.test(line)) continue;
+        const webpack = webpackHeader.exec(lines[i-1] ?? '');
+        if (/\[ERROR\] Could not resolve\b/.test(line)) location = esbuildFrame(lines, i);
+        // Vite names only the importing file, with no line to point at.
+        else if (/\[vite\]: Rollup failed to resolve import\b/.test(line)) location = null;
+        else if (webpack) location = {file: webpack[1], line: Number(webpack[2]), column: Number(webpack[3]) + 1};
+        if (viteRepeat && findings.has(findingKey({id: r.id, location}))) continue;
+      } else if (r.id === 'esbuild-error') {
+        location = match[1] ? {file: match[1], line: Number(match[2]), column: Number(match[3]) + 1} : esbuildFrame(lines, i);
+        if (viteRepeat && findings.has(findingKey({id: r.id, location}))) continue;
+      } else if (r.id === 'jvm-compiler') {
+        const m = mavenError.exec(line) || javacError.exec(line);
+        const k = !m && kotlinError.exec(line);
+        location = m ? {file: m[1], line: Number(m[2]), ...(m[3] ? {column: Number(m[3])} : {})}
+          : {file: k[1], line: Number(k[2] || k[4]), column: Number(k[3] || k[5])};
+        if (mavenSummary && findings.has(findingKey({id: r.id, location}))) continue;
+      } else if (r.id === 'jvm-dependency') {
+        location = null;
+      } else if (r.id === 'jvm-build-failed') {
+        // Only a lead when nothing more specific explains the failure.
+        if ([...findings.values()].some(f => f.id === 'jvm-compiler' || f.id === 'jvm-dependency')) continue;
+        location = null;
+      } else if (r.id === 'helm-template') {
+        location = {file: match[1], line: Number(match[2]), column: Number(match[3])};
+      } else if (r.id === 'kubernetes-manifest') {
+        // Only kubectl's own parse error has a line in the reported file.
+        const parse = kubectlParse.exec(line);
+        location = parse ? {file: parse[1], line: Number(parse[2])} : null;
       } else if (r.id === 'pytest-failure') {
         // The header spells "file::Class::test" as "Class.test".
         const name = match[2].replace(/::/g, '.');
@@ -345,8 +480,15 @@ export function analyze(input) {
       } else if (r.id === 'terraform') {
         location = terraformErrorLocation(lines, i);
         if (location === undefined) continue;
+      } else if (r.id === 'js-test-failure') {
+        const vitest = !line.includes('●');
+        location = jsTestLocation(lines, i, vitest);
+        jsTestBlock = true;
       } else if (r.id === 'test-failure') {
         if (pytestFailed.test(line)) continue;
+        // Jest and Vitest failures are reported per test, with a location.
+        if (jsTestBlock || (/^FAIL\s/.test(line) && jestFileHasBlocks(lines, i))) continue;
+        if (/\bTests:\s+\d+ failed/.test(line) && [...findings.values()].some(f => f.id === 'js-test-failure')) continue;
         const buildSummary = /^FAIL\t(\S+)\s+\[build failed\]$/.exec(line);
         if (buildSummary) {
           const pkg = buildSummary[1];
@@ -362,12 +504,18 @@ export function analyze(input) {
         }
       }
       const detail = r.id === 'docker-build' ? dockerBuildDetails(line, r)
+        : r.id === 'typescript' ? typescriptDetails(line, r)
         : r.id === 'rust-compiler' ? rustDetails(lines, i, match[1] || match[5], r)
-        : r.id === 'dotnet-compiler' ? {...r, title: `C# compiler error ${match[4]}`} : r;
+        : r.id === 'dotnet-compiler' ? {...r, title: `C# compiler error ${match[4]}`}
+        : r.id === 'js-test-failure' ? jsTestDetails(line, !line.includes('●'), r)
+        : r.id === 'jvm-compiler' && kotlinError.test(line) ? {...r, title: 'Kotlin compilation failed'}
+        : r.id === 'jvm-build-failed' ? {...r, title: line.startsWith('FAILURE') ? 'Gradle build failed' : 'Maven build failed'} : r;
       // GCC and Clang report the same missing include from different translation units.
       const header = cpp && cpp[4].match(/^(?:'([^']+)' file not found|(.+): No such file or directory)$/);
-      const key = header ? JSON.stringify([r.id, 'include', header[1] || header[2]]) : findingKey({id:r.id, location});
+      const key = header ? JSON.stringify([r.id, 'include', header[1] || header[2]]) : findingKey({id:r.id, location, title:detail.title});
       const existing = findings.get(key);
+      // Jest repeats the original failure blocks inside its summary.
+      if (existing && jestSummary && jsTestBlock) continue;
       if (existing) {
         existing.occurrences++;
         if (r.id === 'docker-build' && detail.title !== r.title && existing.title === r.title) {
@@ -438,4 +586,47 @@ export function sarif(report) {
     return result;
   });
   return {version: '2.1.0', runs: [{tool: {driver}, results}]};
+}
+
+function xmlEscape(value) {
+  return String(value)
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function junitFile(location) {
+  if (!location) return null;
+  const safe = exportPath(location.file);
+  if (safe === omittedPath || /^[\\/]/.test(safe) ||
+      !Number.isSafeInteger(location.line) || location.line < 1) return null;
+  const parts = safe.split(/[\\/]/).filter(part => part && part !== '.');
+  return parts.length ? parts.join('/') : null;
+}
+
+export function junit(report) {
+  const count = report.findings.length;
+  const cases = report.findings.map(f => {
+    const file = junitFile(f.location);
+    const locLabel = file ? `${file}:${f.location.line}` : null;
+    const name = locLabel ? `${f.title} (${locLabel})` : `${f.title} (${f.evidence})`;
+    const fileAttr = file ? ` file="${xmlEscape(file)}"` : '';
+    const header = `${locLabel ? `${locLabel} · ` : ''}Log line ${f.logLine} · ${f.occurrences} occurrence(s)`;
+    const detail = [header, f.cause, ...f.steps.map(s => `- ${s}`)].join('\n');
+    return [
+      `    <testcase classname="${xmlEscape(f.category)}" name="${xmlEscape(name)}"${fileAttr}>`,
+      `      <failure type="${xmlEscape(f.id)}" message="${xmlEscape(`${f.title} (${f.evidence})`)}">${xmlEscape(detail)}</failure>`,
+      '    </testcase>',
+    ].join('\n');
+  });
+  if (report.hiddenFindings) {
+    cases.push(`    <system-out>${xmlEscape(`${report.hiddenFindings} more grouped finding(s) hidden by --top. Run without --top to see all.`)}</system-out>`);
+  }
+  const body = cases.length
+    ? `  <testsuite name="DevRescue" tests="${count}" failures="${count}">\n${cases.join('\n')}\n  </testsuite>`
+    : `  <testsuite name="DevRescue" tests="0" failures="0"/>`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<testsuites name="DevRescue" tests="${count}" failures="${count}">\n${body}\n</testsuites>`;
 }

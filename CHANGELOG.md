@@ -3,9 +3,15 @@
 ## Unreleased
 
 - The Workbench log box accepts a dropped `.log`, `.txt` or text file, read with the same UTF-8 and 2 MiB checks as Upload, and highlights while a file is dragged over it (#15).
+- Add `analyze --format junit` to export grouped findings as dependency-free JUnit XML with escaped attributes, stripped control characters and redacted failure details (#33).
+- Report each Jest (`● suite › test`) and Vitest (` FAIL  file > test`) failure, and each test file that failed to run, at the first application frame of its block. Jest's `Summary of all failing tests` repeat is not counted again, and the generic test finding is not added for lines these findings cover (#24).
+- Report Maven, javac and Kotlin compiler errors at their file and line without counting Maven's `Failed to execute goal` repeat, group Gradle and Maven dependency resolution failures, and use Gradle's `FAILURE` or Maven's `BUILD FAILURE` as a lead only when nothing more specific matched (#25).
+- Report Helm template errors from `helm template`, `install`, `upgrade` and `lint` at the template file and line, and Kubernetes manifest validation and YAML errors from `kubectl` and `helm lint`, located only where the line belongs to the reported file (#31).
 - Extract and group Terraform (`plan` / `apply` / `validate`) box-drawing and plain `Error:` diagnostic blocks by `.tf` file and line without leaking block details (#27).
 - Report Rust compiler errors at rustc's `-->` location, including `--error-format=short`, with the error code or denied Clippy lint in the title and an `--explain` step, and Rust panics at the reported file and line. Duplicates at one location are grouped (#9).
 - Report C# compiler errors (`File.cs(line,col): error CSxxxx`) with the code in the title, without counting MSBuild's `Build FAILED.` summary twice, and `dotnet test` failures at the first stack frame with a source location (#26).
+- TypeScript findings name the tsc code, for example `TypeScript error TS2322`, and lead with a hint for common codes (TS2307, TS2304, TS2552, TS2322, TS2345, TS2339, TS2531, TS2532, TS18047, TS18048, TS7006). A TS2307 line is no longer also reported as `js-module` (#8).
+- Recognize unresolved imports from Vite (`[vite]: Rollup failed to resolve import`) and esbuild (`✘ [ERROR] Could not resolve`) as `js-module`, locate them and webpack's `Module not found` at esbuild's location line or webpack's `ERROR in` header, and report other esbuild errors, including Vite's esbuild transform, as `esbuild-error`. Columns are 1-based, and Vite's repeat after `error during build:` is not counted again (#28).
 - Report each pytest failure from the short test summary, located at the last traceback frame of its FAILURES section (default and `--tb=short`), without duplicating it as a generic test failure (#11).
 - Add `analyze --output <file>` to write the report as UTF-8 to a file, creating missing parent directories, instead of relying on shell redirection. It refuses links, hard-linked files, the input log and, in the Action, paths outside `GITHUB_WORKSPACE` (#14).
 

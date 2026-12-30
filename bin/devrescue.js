@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import {parseArgs} from 'node:util';
 import {readText, appendSummary, writeReport} from '../src/files.js';
-import {analyze,compare,markdown,sarif,limitReport,stripAnsi,MAX_BYTES} from '../src/engine.js';
+import {analyze,compare,markdown,sarif,junit,limitReport,stripAnsi,MAX_BYTES} from '../src/engine.js';
 const args=process.argv.slice(2);
 let command=args.shift();
 // `npm test 2>&1 | devrescue`, `devrescue -` and `devrescue --stdin` are
@@ -12,7 +12,7 @@ else if (command==='-' || command==='--stdin') { args.unshift(command); command=
 const usage=`DevRescue 0.1.0 — local troubleshooting, no paid API
 
 Usage:
-  devrescue analyze [log|-] [--stdin] [--json|--markdown|--format sarif] [--output <file>] [--fail-on-findings] [--top <N>] [--no-color]
+  devrescue analyze [log|-] [--stdin] [--json|--markdown|--format sarif|junit] [--output <file>] [--fail-on-findings] [--top <N>] [--no-color]
   devrescue compare <before.log> <after.log> [--no-color]
   devrescue doctor [directory] [--json] [--json-version 1|2] [--no-color]
   devrescue fix [directory] [--json-version 1|2 | --apply ignore-env] [--no-color]
@@ -71,7 +71,7 @@ try {
     options(tokens.map(token => token.name), ['json','markdown','format','top','fail-on-findings','no-color','stdin','output']);
     noColor = Boolean(values['no-color']);
     if (values.stdin && file && file !== '-') throw new Error('--stdin conflicts with a log file.');
-    if (values.format !== undefined && values.format !== 'sarif') throw new Error('Unknown format.');
+    if (values.format !== undefined && !['sarif', 'junit'].includes(values.format)) throw new Error('Unknown format.');
     if ([values.json, values.markdown, values.format].filter(Boolean).length > 1)
       throw new Error('Conflicting formats.');
     const top = Number(values.top);
@@ -84,6 +84,7 @@ try {
       const full = analyze(log);
       const report = values.top === undefined ? full : limitReport(full, top);
       const output = values.format === 'sarif' ? JSON.stringify(sarif(report),null,2)
+        : values.format === 'junit' ? junit(report)
         : values.json ? JSON.stringify(report,null,2) : markdown(report);
       if (values.output === undefined) print(output);
       else {

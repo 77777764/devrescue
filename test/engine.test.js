@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {analyze,sanitize,compare,markdown,MAX_BYTES,rules} from '../src/engine.js';
+import {analyze,sanitize,compare,markdown,junit,MAX_BYTES,rules} from '../src/engine.js';
 test('deduplicates exact compiler locations, keeps independent locations',()=>{
  const r=analyze('src/api.ts(45,7): error TS2322: mismatch\nsrc/api.ts(45,7): error TS2322: mismatch\nsrc/api.ts:46:2 error TS2322: mismatch');
  assert.equal(r.findings.length,2);assert.equal(r.findings[0].occurrences,2);assert.deepEqual(r.findings[0].location,{file:'src/api.ts',line:45,column:7});
@@ -30,6 +30,10 @@ test('all supported rule families have executable fixtures',()=>{
  samples.push('main.go:4:9: undefined: value', '--- FAIL: TestTotal', 'panic: runtime error: index out of range', '│ Error: Missing required argument');
  samples.push('error[E0308]: mismatched types\n --> src/main.rs:4:18', "thread 'main' panicked at src/main.rs:2:5:");
  samples.push('Program.cs(5,31): error CS1002: ; expected', '  Failed App.Tests.Total [1 ms]');
+ samples.push('src/App.tsx:12:5: ERROR: Expected identifier');
+ samples.push('  ● cart › adds items');
+ samples.push('Main.java:3: error: cannot find symbol', '   > Could not find com.example:lib:1.0.', 'FAILURE: Build failed with an exception.');
+ samples.push('Error: template: shop/templates/a.yaml:3:9: executing "x"', 'error: error validating "a.yaml": error validating data: x');
  assert.equal(samples.length,rules.length);samples.forEach((s,i)=>assert.ok(analyze(s).findings.some(f=>f.id===rules[i].id),rules[i].id));
 });
 test('unknown logs are not claimed healthy and oversized logs fail',()=>{
@@ -682,4 +686,307 @@ test('.NET patterns stay linear on long lines', () => {
   analyze('a('.repeat(8000));
   analyze('  Failed x' + ' [1'.repeat(5000));
   assert.ok(performance.now() - start < 2000);
+});
+
+test('TypeScript findings name the code and lead with a hint for common codes', () => {
+  const log = [
+    "src/api.ts(45,7): error TS2322: Type 'string' is not assignable to type 'number'.",
+    "src/api.ts(45,7): error TS2322: Type 'string' is not assignable to type 'number'.",
+    "src/load.ts:3:22 - error TS2307: Cannot find module './missing' or its corresponding type declarations.",
+    '',
+    "3 import { load } from './missing';",
+    '                       ~~~~~~~~~~~',
+    "src/user.ts(9,15): error TS18048: 'user' is possibly 'undefined'.",
+    "src/legacy.ts(2,10): error TS1005: ';' expected.",
+    '',
+    'Found 5 errors in 4 files.',
+    '',
+    'Errors  Files',
+    '     2  src/api.ts:45',
+    '     1  src/load.ts:3',
+  ].join('\n');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.title, f.location, f.occurrences]), [
+    ['typescript', 'TypeScript error TS2322', {file:'src/api.ts', line:45, column:7}, 2],
+    ['typescript', 'TypeScript error TS2307', {file:'src/load.ts', line:3, column:22}, 1],
+    ['typescript', 'TypeScript error TS18048', {file:'src/user.ts', line:9, column:15}, 1],
+    ['typescript', 'TypeScript error TS1005', {file:'src/legacy.ts', line:2, column:10}, 1],
+  ]);
+  const generic = rules.find(r => r.id === 'typescript').steps;
+  assert.match(report.findings[0].steps[0], /declared type/);
+  assert.match(report.findings[1].steps[0], /@types/);
+  assert.match(report.findings[2].steps[0], /optional chaining/);
+  assert.deepEqual(report.findings[3].steps, generic);
+  for (const f of report.findings.slice(0, 3)) assert.deepEqual(f.steps.slice(1), generic);
+  assert.doesNotMatch(JSON.stringify(report) + markdown(report), /Type 'string'|\.\/missing|'user'|';' expected/);
+});
+
+test('a TS2307 line is one TypeScript finding, while other unresolved modules stay js-module', () => {
+  assert.deepEqual(analyze("src/a.ts(1,20): error TS2307: Cannot find module 'x'.").findings.map(f => f.id), ['typescript']);
+  assert.deepEqual(analyze("Error: Cannot find module 'x'\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1145:15)").findings.map(f => f.id), ['js-module']);
+});
+
+test('JUnit XML groups findings into testcases with redacted failure details', () => {
+  const line = 'src/api.ts(45,7): error TS2322: private-sentinel';
+  const log = [line, line, 'src/api.ts:46:2 error TS2322: other', 'ENOSPC'].join('\n');
+  const result = cli(['analyze', '-', '--format', 'junit', '--fail-on-findings'], log);
+  assert.equal(result.status, 1);
+  assert.equal(result.stderr, '');
+  assert.doesNotMatch(result.stdout, /private-sentinel/);
+  assert.ok(result.stdout.startsWith('<?xml version="1.0" encoding="UTF-8"?>\n'));
+  assert.match(result.stdout, /<testsuites name="DevRescue" tests="3" failures="3">/);
+  assert.match(result.stdout, /<testsuite name="DevRescue" tests="3" failures="3">/);
+  assert.equal((result.stdout.match(/<testcase\b/g) || []).length, 3);
+  assert.equal((result.stdout.match(/<failure\b/g) || []).length, 3);
+  assert.match(result.stdout, /classname="build"[^>]*file="src\/api\.ts"/);
+  assert.match(result.stdout, /2 occurrence\(s\)/);
+  assert.match(result.stdout, /type="typescript"/);
+  const diskCase = (result.stdout.match(/<testcase\b[\s\S]*?<\/testcase>/g) || []).find(block => block.includes('type="disk"'));
+  assert.ok(diskCase);
+  assert.doesNotMatch(diskCase, /\bfile="/);
+  assert.equal(cli(['analyze', '-', '--format=junit'], log).stdout, result.stdout);
+});
+
+test('JUnit XML escapes special XML characters, strips control characters and omits unsafe paths', () => {
+  const files = ['src\\api.ts', '../outside.ts', '/home/private.ts', 'src/[private].ts'];
+  const log = files.map(file => file + ':5:1 error TS2322: x').join('\n');
+  const result = cli(['analyze', '-', '--format', 'junit'], log);
+  assert.equal(result.status, 0);
+  assert.doesNotMatch(result.stdout, /private|outside/);
+  const cases = result.stdout.match(/<testcase\b[^>]*>/g) || [];
+  assert.equal(cases.length, 4);
+  assert.match(cases[0], /file="src\/api\.ts"/);
+  assert.ok(cases.slice(1).every(tag => !/\bfile="/.test(tag)));
+
+  const xml = junit({
+    findings: [{
+      id: 'custom&<id>',
+      category: 'cat&"1"',
+      title: 'Title <a&b> "q" \'s\'\x00\x07\x1f',
+      cause: 'Cause <tag> & "quote" \'apos\'\x0b\x0c',
+      evidence: 'ev & <1>\x08',
+      logLine: 3,
+      occurrences: 2,
+      steps: ['Step <1> & "2"'],
+      location: {file: 'src/a&b.ts', line: 9},
+    }],
+  });
+  assert.doesNotMatch(xml, /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/);
+  assert.ok(xml.includes('&amp;&lt;id&gt;'));
+  assert.ok(xml.includes('classname="cat&amp;&quot;1&quot;"'));
+  assert.ok(xml.includes('Title &lt;a&amp;b&gt; &quot;q&quot; &apos;s&apos;'));
+  assert.ok(xml.includes('Cause &lt;tag&gt; &amp; &quot;quote&quot; &apos;apos&apos;'));
+  assert.ok(xml.includes('- Step &lt;1&gt; &amp; &quot;2&quot;'));
+  assert.doesNotMatch(xml, /\bfile="/);
+  const failureInner = xml.match(/<failure\b[^>]*>([\s\S]*?)<\/failure>/)?.[1];
+  assert.ok(failureInner);
+  assert.ok(!failureInner.includes('<'));
+  assert.doesNotMatch(failureInner, /&(?!(?:amp|lt|gt|quot|apos);)/);
+});
+
+test('JUnit XML supports empty input, --top, --output, summaries and rejects conflicting formats', t => {
+  const empty = cli(['analyze', '--format', 'junit', '--fail-on-findings'], '');
+  assert.equal(empty.status, 0);
+  assert.match(empty.stdout, /<testsuites name="DevRescue" tests="0" failures="0">/);
+  assert.match(empty.stdout, /<testsuite name="DevRescue" tests="0" failures="0"\/>/);
+
+  const top = cli(['analyze', '-', '--top', '1', '--format', 'junit'], 'EADDRINUSE\nENOSPC\n');
+  assert.equal(top.status, 0);
+  assert.match(top.stdout, /<testsuites name="DevRescue" tests="1" failures="1">/);
+  assert.match(top.stdout, /<system-out>1 more grouped finding\(s\) hidden by --top\. Run without --top to see all\.<\/system-out>/);
+
+  const dir = mkdtempSync(join(tmpdir(), 'devrescue-junit-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const out = join(dir, 'nested', 'junit.xml');
+  const summary = join(dir, 'summary.md');
+  writeFileSync(summary, '');
+  const run = cli(['analyze', 'examples/build.log', '--format', 'junit', '--output', out], undefined, {GITHUB_STEP_SUMMARY: summary});
+  assert.equal(run.status, 0);
+  assert.equal(run.stdout, '');
+  assert.equal(readFileSync(out, 'utf8'), cli(['analyze', 'examples/build.log', '--format', 'junit']).stdout);
+  assert.match(readFileSync(summary, 'utf8'), /^# DevRescue report/);
+
+  for (const flags of [
+    ['--format=junit', '--format', 'junit'],
+    ['--format', 'junit', '--markdown'],
+    ['--json', '--format=junit'],
+    ['--format', 'xml'],
+  ]) {
+    const invalid = cli(['analyze', '-', ...flags], 'ENOSPC');
+    assert.equal(invalid.status, 2);
+    assert.equal(invalid.stdout, '');
+  }
+});
+
+test('Vite, esbuild and webpack errors are located once, with 1-based columns', () => {
+  const log = readFileSync(resolve('test/fixtures/bundler-errors.txt'), 'utf8');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.location, f.occurrences]), [
+    ['js-module', null, 1],
+    ['esbuild-error', {file:'/home/runner/work/app/src/App.tsx', line:12, column:6}, 1],
+    ['js-module', {file:'src/format.ts', line:1, column:24}, 1],
+    ['esbuild-error', {file:'src/cart.ts', line:20, column:1}, 1],
+    ['js-module', {file:'./src/index.js', line:3, column:1}, 1],
+  ]);
+  assert.deepEqual(report.findings.map(f => f.category), ['dependencies', 'build', 'dependencies', 'build', 'dependencies']);
+  const output = cli(['analyze','-','--format','sarif'], log);
+  assert.equal(output.status, 0, output.stderr);
+  assert.deepEqual(JSON.parse(output.stdout).runs[0].results.map(r => r.locations?.[0].physicalLocation.artifactLocation.uri ?? null),
+    [null, null, 'src/format.ts', 'src/cart.ts', 'src/index.js']);
+  assert.doesNotMatch(output.stdout + JSON.stringify(report) + markdown(report), /lodash-es|date-fns|\.\/missing|"count"|Unexpected "\}"/);
+});
+
+test('esbuild location lines may follow a blank line but not later text', () => {
+  const header = '✘ [ERROR] Expected identifier but found "+"';
+  assert.deepEqual(analyze([header, '    src/a.ts:2:4:'].join('\n')).findings[0].location, {file:'src/a.ts', line:2, column:5});
+  assert.equal(analyze([header, 'note: unrelated', '    src/a.ts:2:4:'].join('\n')).findings[0].location, null);
+  assert.deepEqual(analyze('X [ERROR] Could not resolve "x"\n\n    src/b.js:1:0:').findings.map(f => [f.id, f.location]),
+    [['js-module', {file:'src/b.js', line:1, column:1}]]);
+});
+
+test('bundler warnings, successful builds and quoted messages report nothing', () => {
+  const report = analyze(readFileSync(resolve('test/fixtures/bundler-non-errors.txt'), 'utf8'));
+});
+
+test('Jest failures are reported per test at the first application frame, once', () => {
+  const log = readFileSync(resolve('test/fixtures/jest-failures.txt'), 'utf8');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.title, f.location, f.occurrences]), [
+    ['js-test-failure', 'Jest test failed', {file:'src/cart.test.js', line:12, column:24}, 1],
+    ['js-test-failure', 'Jest test failed', {file:'src/cart.js', line:4, column:31}, 1],
+    ['js-test-failure', 'Jest test file failed to run', null, 1],
+    ['js-module', 'Module cannot be resolved', null, 1],
+  ]);
+  assert.equal(report.findings[0].category, 'tests');
+  assert.match(report.findings[0].steps[0], /^npx jest <test file> -t "<test name>"$/);
+  const output = cli(['analyze','-','--format','sarif','--fail-on-findings'], log);
+  assert.equal(output.status, 1);
+  assert.doesNotMatch(output.stdout + JSON.stringify(report) + markdown(report),
+    /adds items|negative quantities|Received: 4|reading 'qty'|missing-helper|debug total/);
+});
+
+test('Vitest failures are reported per test, and a file that failed to load once', () => {
+  const log = readFileSync(resolve('test/fixtures/vitest-failures.txt'), 'utf8');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.title, f.location, f.occurrences]), [
+    ['js-test-failure', 'Vitest test file failed to run', null, 1],
+    ['js-test-failure', 'Vitest test failed', {file:'src/cart.test.ts', line:12, column:24}, 1],
+    ['js-test-failure', 'Vitest test failed', {file:'src/cart.ts', line:4, column:31}, 1],
+  ]);
+  assert.match(report.findings[1].steps[0], /^npx vitest run <test file> -t "<test name>"$/);
+  assert.doesNotMatch(JSON.stringify(report) + markdown(report), /adds items|negative quantities|expected 4 to be 3|missing-helper/);
+});
+
+test('a Jest FAIL line or summary without failure blocks keeps the generic test finding', () => {
+  assert.deepEqual(analyze('FAIL src/cart.test.js\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 1 total').findings
+    .map(f => [f.id, f.occurrences]), [['test-failure', 2]]);
+  assert.deepEqual(analyze('AssertionError: expected 4 to be 3').findings.map(f => f.id), ['test-failure']);
+});
+
+test('passing Jest and Vitest runs, console blocks and skipped tests report nothing', () => {
+  const report = analyze(readFileSync(resolve('test/fixtures/js-test-non-failures.txt'), 'utf8'));
+});
+
+test('Maven, javac and Kotlin errors are located once; dependency failures group', () => {
+  const log = readFileSync(resolve('test/fixtures/jvm-failures.txt'), 'utf8');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.title, f.location, f.occurrences]), [
+    ['jvm-compiler', 'Java compilation failed', {file:'/home/runner/work/shop/src/main/java/com/shop/Cart.java', line:12, column:25}, 1],
+    ['jvm-compiler', 'Java compilation failed', {file:'[path omitted]', line:42, column:9}, 1],
+    ['jvm-compiler', 'Kotlin compilation failed', {file:'/home/runner/work/shop/app/src/main/kotlin/com/shop/Order.kt', line:18, column:16}, 1],
+    ['jvm-compiler', 'Kotlin compilation failed', {file:'/home/runner/work/shop/app/src/main/kotlin/com/shop/Legacy.kt', line:7, column:3}, 1],
+    ['jvm-compiler', 'Java compilation failed', {file:'/home/runner/work/shop/core/src/main/java/com/shop/Stock.java', line:30}, 1],
+    ['jvm-dependency', 'Java dependency could not be resolved', null, 3],
+  ]);
+  assert.deepEqual(report.findings.map(f => f.category), ['build', 'build', 'build', 'build', 'build', 'dependencies']);
+  const output = cli(['analyze','-','--format','sarif','--fail-on-findings'], log);
+  assert.equal(output.status, 1);
+  assert.doesNotMatch(output.stdout + JSON.stringify(report) + markdown(report),
+    /totl|incompatible types|Expecting member|qty|missing-lib|other-lib|com\.shop:api/);
+});
+
+test('a Gradle or Maven failure summary is a lead only when nothing more specific matched', () => {
+  assert.deepEqual(analyze('> Task :test FAILED\n\nFAILURE: Build failed with an exception.\n\n* What went wrong:\nExecution failed for task \':test\'.').findings
+    .map(f => [f.id, f.title, f.location]), [['jvm-build-failed', 'Gradle build failed', null]]);
+  assert.deepEqual(analyze('[INFO] BUILD FAILURE\n[INFO] Total time: 1 s').findings.map(f => f.title), ['Maven build failed']);
+  assert.deepEqual(analyze('Main.java:3: error: x\nFAILURE: Build failed with an exception.').findings.map(f => f.id), ['jvm-compiler']);
+});
+
+test('Java and Kotlin warnings and successful builds report nothing', () => {
+  const report = analyze(readFileSync(resolve('test/fixtures/jvm-non-failures.txt'), 'utf8'));
+});
+
+test('Helm template errors are located and grouped; kubectl parse errors are located', () => {
+  const log = readFileSync(resolve('test/fixtures/helm-kubernetes-errors.txt'), 'utf8');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.location, f.occurrences]), [
+    ['helm-template', {file:'shop/templates/deployment.yaml', line:24, column:20}, 2],
+    ['kubernetes-manifest', null, 3],
+    ['helm-template', {file:'shop/templates/service.yaml', line:8, column:17}, 1],
+    ['kubernetes-manifest', {file:'k8s/ingress.yaml', line:14}, 1],
+  ]);
+  assert.deepEqual(report.findings.map(f => f.category), ['infrastructure', 'infrastructure', 'infrastructure', 'infrastructure']);
+  const output = cli(['analyze','-','--format','sarif','--fail-on-findings'], log);
+  assert.equal(output.status, 1);
+  assert.doesNotMatch(output.stdout + JSON.stringify(report) + markdown(report),
+    /\.Values|repository|imagePullPolice|restartPolice|nil pointer|mapping values|did not find expected key/);
+});
+
+test('helm lint YAML line numbers count rendered output, so they are not used as a location', () => {
+  assert.deepEqual(analyze('[ERROR] templates/configmap.yaml: unable to parse YAML: error converting YAML to JSON: yaml: line 9: did not find expected key')
+    .findings.map(f => [f.id, f.location]), [['kubernetes-manifest', null]]);
+});
+
+test('successful Helm and kubectl runs, lint warnings and quoted messages report nothing', () => {
+  const report = analyze(readFileSync(resolve('test/fixtures/helm-kubernetes-non-errors.txt'), 'utf8'));
+  assert.equal(report.recognized, false);
+  assert.deepEqual(report.findings, []);
+});
+
+test('bundler patterns stay linear on long lines', () => {
+  const start = performance.now();
+  analyze('a'.repeat(16000) + '.ts:1:1: ERROR');
+  analyze('✘ [ERROR] ' + 'x'.repeat(16000) + '\n    ' + 'a'.repeat(16000) + ':1');
+  analyze('ERROR in ' + 'a'.repeat(16000) + ' 1:');
+});
+
+test('Jest and Vitest patterns stay linear on long lines', () => {
+  const start = performance.now();
+  analyze(['  ● a', '    at ' + 'f ('.repeat(5000) + 'x.js:1:1)'].join('\n'));
+  analyze(['  ● a', '    at ' + 'f ('.repeat(5000)].join('\n'));
+  analyze(' FAIL  a' + ' > b'.repeat(4000));
+  analyze([' FAIL  a > b', ' ❯ ' + 'x '.repeat(8000) + 'y.ts:1:1'].join('\n'));
+});
+
+test('JVM patterns stay linear on long lines', () => {
+  const start = performance.now();
+  analyze('[ERROR] ' + 'a'.repeat(16000) + '.java:[1');
+  analyze('e: file://' + 'a'.repeat(16000) + '.kt: (1');
+  analyze('   > Could not find ' + 'a:'.repeat(8000));
+  analyze('a'.repeat(16000) + '.java:1: warn');
+});
+
+test('Helm and kubectl patterns stay linear on long lines', () => {
+  const start = performance.now();
+  analyze('Error: template: ' + 'a'.repeat(16000) + '.yaml:1:');
+  analyze('Error from server (BadRequest): ' + 'x '.repeat(8000));
+  analyze('error: error parsing ' + 'a'.repeat(16000));
+  assert.ok(performance.now() - start < 2000);
+});
+
+test('diagnostics after the Jest summary still count each occurrence', () => {
+  const log = readFileSync(new URL('./fixtures/jest-failures.txt', import.meta.url), 'utf8');
+  const report = analyze(log + '\nENOSPC\nENOSPC');
+  assert.equal(report.findings.find(finding => finding.id === 'disk').occurrences, 2);
+});
+
+test('distinct TypeScript codes on one line keep separate counts and hints', () => {
+  const assignment = 'src/app.ts(1,8): error TS2322: mismatch';
+  const property = 'src/app.ts(1,16): error TS2339: unknown property';
+  const after = analyze([assignment, property, assignment].join('\n'));
+  assert.deepEqual(after.findings.map(f => [f.title, f.occurrences]), [
+    ['TypeScript error TS2322', 2],
+    ['TypeScript error TS2339', 1],
+  ]);
+  assert.deepEqual(compare(analyze(assignment), after).added.map(f => f.title), ['TypeScript error TS2339']);
 });
