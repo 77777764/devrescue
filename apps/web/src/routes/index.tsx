@@ -321,7 +321,14 @@ function Analyze({
           </span>
         </div>
       </div>
-      <div ref={listRef} className="space-y-3">
+      <div
+        ref={listRef}
+        role="region"
+        aria-label={t("findings")}
+        aria-keyshortcuts={result ? "J K / Escape" : undefined}
+        tabIndex={result ? 0 : undefined}
+        className="space-y-3 rounded outline-none focus-visible:ring-2 focus-visible:ring-primary"
+      >
         {!result ? (
           <div className="panel grid min-h-[300px] place-items-center p-8 text-center text-muted-foreground">
             {" "}

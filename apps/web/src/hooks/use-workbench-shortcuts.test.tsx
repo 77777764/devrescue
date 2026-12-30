@@ -12,7 +12,7 @@ function Harness({ reset }: { reset: () => void }) {
     <div>
       <input ref={filter} aria-label="Filter" />
       <textarea aria-label="Log" />
-      <div ref={list}>
+      <div ref={list} tabIndex={0} aria-label="Findings">
         {["A", "B", "C"].map((name) => (
           <article key={name} data-finding tabIndex={-1} aria-label={name}>
             <button type="button">Copy {name}</button>
@@ -29,8 +29,9 @@ describe("workbench shortcuts", () => {
   it("j and k move between finding cards and stop at the ends", () => {
     render(<Harness reset={() => {}} />);
     const keys = ["j", "j", "j", "j", "k", "k", "k"];
+    screen.getByLabelText("Findings").focus();
     const focused = keys.map((key) => {
-      fireEvent.keyDown(document, { key });
+      fireEvent.keyDown(document.activeElement!, { key });
       return document.activeElement?.getAttribute("aria-label");
     });
     expect(focused).toEqual(["A", "B", "C", "C", "B", "A", "A"]);
@@ -46,9 +47,12 @@ describe("workbench shortcuts", () => {
   it("/ focuses the filter instead of typing a slash, and Escape clears the filters", () => {
     const reset = vi.fn();
     render(<Harness reset={reset} />);
-    expect(fireEvent.keyDown(document, { key: "/" })).toBe(false);
+    const list = screen.getByLabelText("Findings");
+    list.focus();
+    expect(fireEvent.keyDown(list, { key: "/" })).toBe(false);
     expect(document.activeElement).toBe(screen.getByLabelText("Filter"));
-    fireEvent.keyDown(document.body, { key: "Escape" });
+    list.focus();
+    fireEvent.keyDown(list, { key: "Escape" });
     expect(reset).toHaveBeenCalledTimes(1);
   });
 
@@ -60,9 +64,14 @@ describe("workbench shortcuts", () => {
       for (const key of ["j", "k", "/", "Escape"]) fireEvent.keyDown(field, { key });
       expect(document.activeElement).toBe(field);
     }
-    (document.activeElement as HTMLElement).blur();
+    const list = screen.getByLabelText("Findings");
+    list.focus();
     for (const modifier of ["ctrlKey", "altKey", "metaKey"])
-      fireEvent.keyDown(document, { key: "j", [modifier]: true });
+      fireEvent.keyDown(list, { key: "j", [modifier]: true });
+    fireEvent.keyDown(list, { key: "j", isComposing: true });
+    expect(document.activeElement).toBe(list);
+    list.blur();
+    for (const key of ["j", "k", "/", "Escape"]) fireEvent.keyDown(document.body, { key });
     expect(document.activeElement).toBe(document.body);
     expect(reset).not.toHaveBeenCalled();
   });

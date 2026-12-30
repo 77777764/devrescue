@@ -72,4 +72,5 @@ test('--stdin rejects a log file and duplicate flags; help documents piping', ()
   assert.equal(help.status, 0);
   assert.match(help.stdout, /analyze \[log\|-\] \[--stdin\]/);
   assert.match(help.stdout, /npm test 2>&1 \| devrescue/);
+  assert.equal(cli([], '').stdout, help.stdout);
 });

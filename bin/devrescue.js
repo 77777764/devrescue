@@ -40,13 +40,14 @@ function options(flags, allowed) {
   if (flags.some(flag => !allowed.includes(flag)) || new Set(flags).size !== flags.length)
     throw new Error('Invalid options.');
 }
+const missingLog = new Error('Provide a log file or pipe input.');
 async function input(file) {
   if (process.env.DEVRESCUE_ACTION_PATH) {
     if (!process.env.GITHUB_WORKSPACE || !file || file === '-') throw new Error('Expected workspace file.');
     return readText(file, MAX_BYTES, process.env.GITHUB_WORKSPACE);
   }
   if (file && file !== '-') return readText(file, MAX_BYTES);
-  if (process.stdin.isTTY) throw new Error('Provide a log file or pipe input.');
+  if (process.stdin.isTTY) throw missingLog;
   const chunks = [];
   let size = 0;
   for await (const chunk of process.stdin) {
@@ -116,7 +117,8 @@ try {
       print(JSON.stringify(output,null,2));
     }
   } else throw new Error('Unknown command.');
-} catch {
-  console.error('DevRescue: invalid options, unavailable file or invalid input. See --help.');
+} catch (error) {
+  if (error === missingLog && command === 'analyze') console.error(usage);
+  else console.error('DevRescue: invalid options, unavailable file or invalid input. See --help.');
   process.exitCode=2;
 }
