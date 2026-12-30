@@ -14,8 +14,19 @@ test('secrets are removed before diagnostics and exports',()=>{
  const clean=sanitize(raw);for(const secret of ['super-secret','abc123','admin:pass','\x1b'])assert.ok(!clean.includes(secret));
  assert.equal(analyze(raw).findings[0].id,'port');
 });
+test('groups missing includes across compilers and keeps other diagnostics separate',()=>{
+ const input=readFileSync(new URL('./fixtures/cpp.txt',import.meta.url),'utf8');
+ const {findings}=analyze(input);
+ assert.equal(findings.length,3);
+ assert.equal(findings[0].occurrences,2);
+ assert.deepEqual(findings[0].location,{file:'src/a.cpp',line:5,column:10});
+ assert.equal(compare(analyze(input.split('\n')[0]),analyze(input.split('\n')[1])).recurring.length,1);
+ assert.equal(analyze('src/a.c:1:2: warning: ignored\napp.py:1:2: error: missing').recognized,false);
+});
+
 test('all supported rule families have executable fixtures',()=>{
  const samples=['npm error ERESOLVE','ERR_PNPM_OUTDATED_LOCKFILE','YN0028: The lockfile would have been modified','npm ci requires lock sync','Missing script: test','Cannot find module x','ModuleNotFoundError: No module named x','ImportError: cannot import name x','error TS1234: x','EADDRINUSE','ENOSPC','OOMKilled','EACCES','Cannot connect to the Docker daemon','exec format error','ERROR [builder 4/6] RUN npm ci','password authentication failed','relation "foo" does not exist','ECONNREFUSED 5432','ENOTFOUND','CERT_HAS_EXPIRED','CONFLICT (content)','FAIL test'];
+ samples.push('src/main.cc:5:1: error: expected expression');
  assert.equal(samples.length,rules.length);samples.forEach((s,i)=>assert.ok(analyze(s).findings.some(f=>f.id===rules[i].id),rules[i].id));
 });
 test('unknown logs are not claimed healthy and oversized logs fail',()=>{

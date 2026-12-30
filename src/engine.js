@@ -16,6 +16,7 @@ export function sanitize(value) {
     .replace(/-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]{0,40}PRIVATE KEY-----|$)/g, '[REDACTED_PRIVATE_KEY]');
 }
 const rule = (id, pattern, title, cause, steps, category = 'environment') => ({id, pattern, title, cause, steps, category});
+const compilerError = /^(.{1,512}\.(?:c|cc|cpp|cxx|h|hh|hpp|hxx)):(\d{1,9}):(\d{1,9}): (?:fatal )?error: (.+)$/i;
 export const rules = [
   rule('npm-peer', /\bERESOLVE\b|unable to resolve dependency tree/i, 'Dependency versions conflict', 'The package manager could not satisfy the dependency graph. Inspect peer ranges before changing versions.', ['npm --version', 'npm ls --all', 'git diff -- package.json package-lock.json'], 'dependencies'),
   rule('pnpm-lock', /\bERR_PNPM_OUTDATED_LOCKFILE\b/, 'pnpm lockfile is out of date', 'A frozen install requires pnpm-lock.yaml to match the workspace manifests.', ['pnpm --version', 'git diff -- package.json pnpm-lock.yaml'], 'dependencies'),
@@ -40,6 +41,7 @@ export const rules = [
   rule('tls', /CERT_HAS_EXPIRED|SELF_SIGNED_CERT|unable to verify the first certificate/i, 'TLS certificate verification failed', 'The certificate chain, system time or trusted CA configuration is incorrect.', ['Check certificate expiry and system clock.', 'Install the correct trusted CA; keep certificate verification enabled.'], 'network'),
   rule('git-conflict', /CONFLICT \(|Merge conflict in|^<{7} /, 'Unresolved merge conflict', 'Git could not reconcile overlapping changes.', ['git status', 'Resolve conflict markers, review the combined behavior and rerun tests.'], 'git'),
   rule('test-failure', /^(?:FAIL\s|FAILED\s|AssertionError\b)|\bTests:\s+\d+ failed/, 'Test assertion failed', 'Expected and actual behavior differ; a failing test alone does not establish the root cause.', ['Run the reported test in isolation.', 'Inspect the assertion diff and recent code changes.'], 'tests'),
+  rule('cpp-compiler', compilerError, 'C/C++ compilation failed', 'The compiler rejected a source file or included header.', ['Check the first diagnostic at the indicated location.', 'For missing headers, verify the include paths and build dependencies.'], 'build'),
 ];
 const omittedPath = '[path omitted]';
 const privateKeys = new WeakMap();
@@ -54,10 +56,11 @@ function exportFinding([key, finding]) {
   // Keep comparison identity out of JSON, Markdown and the public finding object.
   const loc = finding.location;
   const result = {...finding, location: loc && {...loc, file: exportPath(loc.file)}};
-  if (result.location?.file === omittedPath) privateKeys.set(result, key);
+  if (result.location?.file === omittedPath || result.id === 'cpp-compiler') privateKeys.set(result, key);
   return result;
 }
 function comparisonKey(finding) {
+  if (privateKeys.has(finding)) return privateKeys.get(finding);
   if (finding.location?.file !== omittedPath) return findingKey(finding);
   const key = privateKeys.get(finding);
   if (!key) throw new Error('Compare the original logs to distinguish omitted paths.');
@@ -117,9 +120,13 @@ export function analyze(input) {
     const loc = line.match(/(?:^|\s)([^\s():]+\.[A-Za-z0-9]+)(?:\((\d{1,9}),(\d{1,9})\)|:(\d{1,9})\b(?::(\d{1,9})\b)?)/);
     for (const r of rules) {
       if (!r.pattern.test(line)) continue;
-      const location = loc ? {file: loc[1], line: Number(loc[2] || loc[4]), column: Number(loc[3] || loc[5] || 1)} : (r.id.startsWith('python-') ? pythonLocation : null);
+      const cpp = r.id === 'cpp-compiler' && line.match(compilerError);
+      const location = cpp ? {file: cpp[1], line: Number(cpp[2]), column: Number(cpp[3])}
+        : loc ? {file: loc[1], line: Number(loc[2] || loc[4]), column: Number(loc[3] || loc[5] || 1)} : (r.id.startsWith('python-') ? pythonLocation : null);
       const detail = r.id === 'docker-build' ? dockerBuildDetails(line, r) : r;
-      const key = findingKey({id:r.id, location});
+      // GCC and Clang report the same missing include from different translation units.
+      const header = cpp && cpp[4].match(/^(?:'([^']+)' file not found|(.+): No such file or directory)$/);
+      const key = header ? JSON.stringify([r.id, 'include', header[1] || header[2]]) : findingKey({id:r.id, location});
       const existing = findings.get(key);
       if (existing) {
         existing.occurrences++;
