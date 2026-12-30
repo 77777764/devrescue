@@ -1,0 +1,5 @@
+# example.invalid/component/v2_test
+# [example.invalid/component/v2_test]
+component/simple_test.go:3:43: (*testing.common).Logf format %d has arg "wrong" of wrong type string
+FAIL	example.invalid/component/v2 [build failed]
+FAIL

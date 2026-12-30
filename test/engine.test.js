@@ -410,3 +410,37 @@ test('Go external tests distinguish the tested package from a real _test suffix'
     ['go-build', 2], ['go-build', 4], ['test-failure', 7],
   ]);
 });
+
+test('Go vet summaries keep unrelated build and nested test failures', () => {
+  const log = readFileSync(resolve('test/fixtures/go-vet.txt'), 'utf8');
+  // The external tests report exposed_test. The separate consumer_test
+  // package really has that suffix and must not hide consumer's build failure.
+  assert.deepEqual(analyze(log).findings.map(f => [f.id, f.logLine, f.occurrences]), [
+    ['go-build', 2, 1],
+    ['go-build', 5, 1],
+    ['go-build', 8, 1],
+    ['go-build', 11, 1],
+    ['test-failure', 13, 1],
+    ['go-test', 19, 1],
+  ]);
+  const passed = readFileSync(resolve('test/fixtures/go-vet-passed.txt'), 'utf8');
+  assert.deepEqual(analyze(passed).findings, []);
+});
+
+test('Local Go vet diagnostics use the package summary to resolve external tests', () => {
+  const log = readFileSync(resolve('test/fixtures/go-vet-local.txt'), 'utf8');
+  const run = cli(['analyze', '--stdin', '--format', 'sarif', '--fail-on-findings'], log);
+  assert.equal(run.status, 1);
+  const results = JSON.parse(run.stdout).runs[0].results;
+  assert.deepEqual(results.map(r => r.ruleId), ['go-build', 'go-build']);
+  assert.deepEqual(results.map(r => r.locations[0].physicalLocation.artifactLocation.uri),
+    ['another_test.go', 'value_test.go']);
+});
+
+test('Go vet can report a versioned workspace module under a different directory', () => {
+  const log = readFileSync(resolve('test/fixtures/go-vet-workspace.txt'), 'utf8');
+  const {findings} = analyze(log);
+  assert.deepEqual(findings.map(f => [f.id, f.location]), [
+    ['go-build', {file:'component/simple_test.go', line:3, column:43}],
+  ]);
+});

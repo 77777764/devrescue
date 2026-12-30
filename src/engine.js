@@ -157,6 +157,7 @@ export function analyze(input) {
   // can interleave, so keep their locations by name only while parsing.
   const goLocations = new Map();
   const failedBuildPackages = new Set();
+  const ambiguousVetPackages = new Set();
   let runningTest, goRuntimeFailure = null;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -188,7 +189,18 @@ export function analyze(input) {
         // Accept spaces in paths without treating prose before a bare filename as a path.
         if (match[1].includes(' ') && !/^\S*[\\/]/.test(match[1]) && !header) continue;
         location = {file: match[1], line: Number(match[2]), column: Number(match[3])};
-        if (header) {
+        // go test can put a second, bracketed package header before a vet diagnostic.
+        const vet = /^# \[(\S+)\]$/.exec(lines[i-1])?.[1];
+        if (vet && lines[i-2] === '# ' + vet) {
+          // External tests report pkg_test, but pkg_test can itself be a real package.
+          // A workspace directory can match neither name, e.g. component/ for component/v2.
+          const dir = match[1].split(/[\\/]/).at(-2);
+          const name = vet.split('/').at(-1);
+          const maybeExternal = vet.endsWith('_test') && match[1].endsWith('_test.go');
+          if (!maybeExternal || name === dir) failedBuildPackages.add(vet);
+          else if (name.slice(0, -5) === dir) failedBuildPackages.add(vet.slice(0, -5));
+          else ambiguousVetPackages.add(vet);
+        } else if (header) {
           // External tests print "# pkg_test [pkg.test]" but summarize pkg.
           const tested = header[2]?.match(/^(.+)\.test$/)?.[1];
           failedBuildPackages.add(tested && header[1] === tested + '_test' ? tested : header[1]);
@@ -210,7 +222,12 @@ export function analyze(input) {
         goRuntimeFailure = r.id;
       } else if (r.id === 'test-failure') {
         const buildSummary = /^FAIL\t(\S+)\s+\[build failed\]$/.exec(line);
-        if (buildSummary && failedBuildPackages.delete(buildSummary[1])) continue;
+        if (buildSummary) {
+          const pkg = buildSummary[1];
+          // Use the summary once if the source path could not distinguish pkg from pkg_test.
+          if (failedBuildPackages.delete(pkg) || ambiguousVetPackages.delete(pkg) ||
+              ambiguousVetPackages.delete(pkg + '_test')) continue;
+        }
         const testSummary = /^FAIL\t\S+\s+\d+\.\d+s$/.test(line);
         if (testSummary) {
           const repeated = goRuntimeFailure && endsGoFailure(lines, i, goRuntimeFailure);
