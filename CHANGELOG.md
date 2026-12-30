@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The Workbench log box accepts a dropped `.log`, `.txt` or text file, read with the same UTF-8 and 2 MiB checks as Upload, and highlights while a file is dragged over it (#15).
 - Extract and group Terraform (`plan` / `apply` / `validate`) box-drawing and plain `Error:` diagnostic blocks by `.tf` file and line without leaking block details (#27).
 - Report Rust compiler errors at rustc's `-->` location, including `--error-format=short`, with the error code or denied Clippy lint in the title and an `--explain` step, and Rust panics at the reported file and line. Duplicates at one location are grouped (#9).
 - Report C# compiler errors (`File.cs(line,col): error CSxxxx`) with the code in the title, without counting MSBuild's `Build FAILED.` summary twice, and `dotnet test` failures at the first stack frame with a source location (#26).

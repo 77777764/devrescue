@@ -17,6 +17,7 @@ import { SAMPLES } from "@/lib/samples";
 import { buildPlan, sourceExcerpt, sourceHints, type Diagnosis } from "@/lib/diagnosis";
 import { RemoteSync } from "@/components/RemoteSync";
 import { AccessGate } from "@/components/AccessGate";
+import { useFileDrop } from "@/hooks/use-file-drop";
 import { useWorkbenchShortcuts } from "@/hooks/use-workbench-shortcuts";
 
 export const Route = createFileRoute("/")({
@@ -73,20 +74,24 @@ function useTextInput(set: (value: string) => void, limit = MAX_BYTES) {
       warn();
     }
   }
-  async function upload(e: React.ChangeEvent<HTMLInputElement>) {
+  // The file picker and a dropped file share these checks.
+  async function open(file: File | undefined, target: Element) {
     const id = ++request.current;
-    const file = e.target.files?.[0];
-    e.target.value = "";
     if (!file) return;
     try {
       if (file.size > limit) throw Error();
       const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
-      if (id === request.current && e.target.isConnected) acceptText(text, set, limit);
+      if (id === request.current && target.isConnected) acceptText(text, set, limit);
     } catch {
-      if (id === request.current && e.target.isConnected) warn();
+      if (id === request.current && target.isConnected) warn();
     }
   }
-  return { update, upload };
+  async function upload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    await open(file, e.target);
+  }
+  return { update, upload, open, warn };
 }
 
 function download(name: string, text: string, type: string) {
@@ -243,6 +248,7 @@ function Analyze({
 }) {
   const { t, language } = usePreferences();
   const log = useTextInput(setInput);
+  const drop = useFileDrop(log.open, log.warn);
   const [q, setQ] = useState("");
   const [cat, setCat] = useState<Category | "all">("all");
   const [sev, setSev] = useState<Severity | "all">("all");
@@ -298,8 +304,9 @@ function Analyze({
           aria-label={t("Log input")}
           value={input}
           onChange={(e) => log.update(e.target.value)}
-          placeholder={t("Paste build, runtime, CI, or terminal output here…")}
-          className="min-h-[380px] flex-1 resize-y rounded border border-input bg-background p-3 font-mono text-xs outline-none focus:border-primary"
+          {...drop.handlers}
+          placeholder={t("Paste or drop build, runtime, CI, or terminal output here…")}
+          className={`min-h-[380px] flex-1 resize-y rounded border bg-background p-3 font-mono text-xs outline-none focus:border-primary ${drop.active ? "border-primary" : "border-input"}`}
           spellCheck={false}
         />
         <div className="flex gap-2">
