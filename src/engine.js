@@ -10,6 +10,7 @@ export function sanitize(value) {
 }
 const rule = (id, pattern, title, cause, steps, category = 'environment') => ({id, pattern, title, cause, steps, category});
 const goTest = /^[ \t]*--- FAIL: ((?:Test|Example|Benchmark|Fuzz)(?![a-z])\S*)(?: \(\d+(?:\.\d+)?s\))?[ \t]*$/;
+const goFrame = /^[ \t]+((?:[A-Za-z]:)?[^\s:][^:]*\.go):([1-9]\d{0,8})(?: \+0x[\da-f]+)?$/;
 export const rules = [
   rule('npm-peer', /ERESOLVE|unable to resolve dependency tree/i, 'Dependency versions conflict', 'The package manager could not satisfy the dependency graph. Inspect peer ranges before changing versions.', ['npm explain <package>', 'npm ls --all', 'Align the conflicting versions in package.json; regenerate the lockfile and run tests.'], 'dependencies'),
   rule('npm-lock', /npm ci.{0,512}(?:lock|sync)|package\.json and package-lock\.json.{0,512}sync|EUSAGE.{0,512}npm ci/i, 'Lockfile and manifest disagree', 'npm ci requires a synchronized package-lock.json.', ['Run npm install with the project Node/npm versions, review both manifest and lockfile diffs, then npm ci.'], 'dependencies'),
@@ -109,12 +110,22 @@ function goPanicLocation(lines, i) {
   // Go prints a function and its location on consecutive lines. Do not
   // follow "created by" or cross a blank line into a different goroutine.
   for (let n = row + 1; n < lines.length && lines[n].endsWith(')'); n += 2) {
-    const frame = /^[ \t]+((?:[A-Za-z]:)?[^\s:][^:]*\.go):([1-9]\d{0,8})(?: \+0x[\da-f]+)?$/.exec(lines[n+1]);
+    const frame = goFrame.exec(lines[n+1]);
     if (!frame) break;
     if (!/^(?:testing\.|runtime[./]|panic\()/.test(lines[n]))
       return {file: frame[1], line: Number(frame[2])};
   }
   return null;
+}
+
+// Only skip a timed summary directly after the corresponding test output.
+// Benchmarks may print both coverage and an exit status after FAIL.
+function endsGoFailure(lines, i, kind) {
+  let last = i - 1;
+  if (kind === 'go-panic' && goFrame.test(lines[last])) return true;
+  if (/^exit status \d+$/.test(lines[last])) last--;
+  if (/^coverage: (?:\[no statements\]|\d+(?:\.\d+)?% of statements(?: in .+)?)$/.test(lines[last])) last--;
+  return lines[last] === 'FAIL';
 }
 
 export function analyze(input) {
@@ -134,7 +145,7 @@ export function analyze(input) {
   // can interleave, so keep their locations by name only while parsing.
   const goLocations = new Map();
   const failedBuildPackages = new Set();
-  let runningTest, goRuntimeFailure = false;
+  let runningTest, goRuntimeFailure = null;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (line.startsWith('=== ')) {
@@ -159,11 +170,15 @@ export function analyze(input) {
       if (!match) continue;
       let location = loc ? {file: loc[1], line: Number(loc[2] || loc[4]), column: Number(loc[3] || loc[5] || 1)} : (r.id.startsWith('python-') ? pythonLocation : null);
       if (r.id === 'go-build') {
+        const header = /^# (\S+)(?: \[(\S+)\])?$/.exec(lines[i-1]);
         // Accept spaces in paths without treating prose before a bare filename as a path.
-        if (match[1].includes(' ') && !/^\S*[\\/]/.test(match[1]) && !/^# \S+(?: \[\S+\])?$/.test(lines[i-1])) continue;
+        if (match[1].includes(' ') && !/^\S*[\\/]/.test(match[1]) && !header) continue;
         location = {file: match[1], line: Number(match[2]), column: Number(match[3])};
-        const header = /^# (\S+)(?: \[\S+\])?$/.exec(lines[i-1]);
-        if (header) failedBuildPackages.add(header[1]);
+        if (header) {
+          // External tests print "# pkg_test [pkg.test]" but summarize pkg.
+          const tested = header[2]?.match(/^(.+)\.test$/)?.[1];
+          failedBuildPackages.add(tested && header[1] === tested + '_test' ? tested : header[1]);
+        }
       } else if (r.id === 'go-test') {
         // Both t.Log and t.Error print source lines. Prefer the last one, as in verbose mode.
         location = goLocations.get(match[1]) || null;
@@ -174,18 +189,18 @@ export function analyze(input) {
         }
         goLocations.delete(match[1]);
         if (!location && goTest.exec(lines[i+1])?.[1].startsWith(match[1] + '/')) continue;
-        goRuntimeFailure = true;
+        goRuntimeFailure = r.id;
       } else if (r.id === 'go-panic') {
         location = goPanicLocation(lines, i);
         if (location === undefined) continue;
-        goRuntimeFailure = true;
+        goRuntimeFailure = r.id;
       } else if (r.id === 'test-failure') {
         const buildSummary = /^FAIL\t(\S+)\s+\[build failed\]$/.exec(line);
         if (buildSummary && failedBuildPackages.delete(buildSummary[1])) continue;
         const testSummary = /^FAIL\t\S+\s+\d+\.\d+s$/.test(line);
         if (testSummary) {
-          const repeated = goRuntimeFailure && lines[i-1] === 'FAIL';
-          goRuntimeFailure = false;
+          const repeated = goRuntimeFailure && endsGoFailure(lines, i, goRuntimeFailure);
+          goRuntimeFailure = null;
           if (repeated) continue;
         }
       }

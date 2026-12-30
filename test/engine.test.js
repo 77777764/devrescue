@@ -345,3 +345,30 @@ test('a build error only suppresses a build summary for the same Go package', ()
     ['test-failure', 3, 2],
   ]);
 });
+
+test('Go coverage, benchmark and panic trailers do not repeat a located failure', () => {
+  const summary = 'FAIL\texample.invalid/demo\t0.003s';
+  for (const trailer of ['coverage: [no statements]', 'coverage: 50.0% of statements in ./...', 'exit status 1', 'coverage: [no statements]\nexit status 1']) {
+    const {findings} = analyze(['--- FAIL: TestTotal', '    sum_test.go:3: mismatch', 'FAIL', trailer, summary].join('\n'));
+    assert.deepEqual(findings.map(f => f.id), ['go-test']);
+  }
+  const panic = ['panic: missing value', '', 'goroutine 1 [running]:', 'example.invalid/demo.init.0()', '\tmain.go:2 +0x25'];
+  assert.deepEqual(analyze([...panic, summary].join('\n')).findings.map(f => f.id), ['go-panic']);
+  // A TestMain that exits without running tests has no more specific finding.
+  assert.deepEqual(analyze(['exit status 1', summary].join('\n')).findings.map(f => f.id), ['test-failure']);
+});
+
+test('Go external tests distinguish the tested package from a real _test suffix', () => {
+  const {findings} = analyze([
+    '# demo/one_test [demo/one.test]',
+    'one/suite_test.go:3:42: undefined: x',
+    '# demo/two_test [demo/two_test.test]',
+    'two_test/suite_test.go:3:42: undefined: y',
+    'FAIL\tdemo/one [build failed]',
+    'FAIL\tdemo/two_test [build failed]',
+    'FAIL\tdemo/two [build failed]',
+  ].join('\n'));
+  assert.deepEqual(findings.map(f => [f.id, f.logLine]), [
+    ['go-build', 2], ['go-build', 4], ['test-failure', 7],
+  ]);
+});
