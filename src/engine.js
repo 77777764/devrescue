@@ -165,8 +165,11 @@ export function analyze(input) {
   const failedBuildPackages = new Set();
   const ambiguousVetPackages = new Set();
   let runningTest, goRuntimeFailure = null;
-  // Frames of each pytest failure section, by its header, until the summary names the test.
-  const pytestFrames = new Map();
+  // A section title can repeat in another module. Keep only unambiguous lookups.
+  const pytestSections = new Map();
+  function rememberSection(key, section) {
+    pytestSections.set(key, pytestSections.has(key) ? null : section);
+  }
   let pytestSection = null;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -184,12 +187,20 @@ export function analyze(input) {
       if (line === 'PASS' || line === 'FAIL') goLocations.clear();
     }
     const section = pytestHeader.exec(line);
-    if (section) pytestSection = section[1];
-    else if (pytestSection) {
+    if (section) {
+      pytestSection = {name: section[1], location: null};
+      rememberSection(section[1], pytestSection);
+    } else if (/^={3,} /.test(line)) {
+      pytestSection = null;
+      if (/^={3,} (?:test session starts|FAILURES) =+/.test(line)) pytestSections.clear();
+    } else if (/^-{3,} Captured /.test(line)) {
+      pytestSection = null;
+    } else if (pytestSection) {
       const frame = pytestFrame.exec(line);
       if (frame) {
-        if (!pytestFrames.has(pytestSection)) pytestFrames.set(pytestSection, []);
-        pytestFrames.get(pytestSection).push({file: frame[1], line: Number(frame[2])});
+        if (!pytestSection.location)
+          rememberSection(frame[1] + '\0' + pytestSection.name, pytestSection);
+        pytestSection.location = {file: frame[1], line: Number(frame[2])};
       }
     }
     const py = line.match(/File "([^"]+)", line (\d{1,9})\b/);
@@ -240,7 +251,9 @@ export function analyze(input) {
         goRuntimeFailure = r.id;
       } else if (r.id === 'pytest-failure') {
         // The header spells "file::Class::test" as "Class.test".
-        location = pytestFrames.get(match[2].replace(/::/g, '.'))?.at(-1) ?? null;
+        const name = match[2].replace(/::/g, '.');
+        const section = pytestSections.get(match[1] + '\0' + name) ?? pytestSections.get(name);
+        location = section?.location ?? null;
       } else if (r.id === 'test-failure') {
         if (pytestFailed.test(line)) continue;
         const buildSummary = /^FAIL\t(\S+)\s+\[build failed\]$/.exec(line);

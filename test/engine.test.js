@@ -488,3 +488,21 @@ test('passing, xfailed and xpassed pytest runs report nothing', () => {
   assert.deepEqual(analyze('E   AssertionError: not in a summary\ntests/test_math.py:7: AssertionError').findings, []);
 });
 
+
+test('pytest matches repeated test names by module, regardless of summary order', () => {
+  const log = [
+    '================================ FAILURES ================================',
+    '________________________________ test_load ________________________________',
+    'tests/test_first.py:3: in test_load',
+    'src/parser.py:17: ValueError',
+    '________________________________ test_load ________________________________',
+    'tests/test_second.py:8: AssertionError',
+    '======================== short test summary info =========================',
+    'FAILED tests/test_second.py::test_load - assert 0',
+    'FAILED tests/test_first.py::test_load - ValueError',
+  ].join('\n');
+  assert.deepEqual(analyze(log).findings.map(f => [f.location, f.occurrences]), [
+    [{file: 'tests/test_second.py', line: 8}, 1],
+    [{file: 'src/parser.py', line: 17}, 1],
+  ]);
+});
