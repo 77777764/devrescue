@@ -18,6 +18,11 @@ export function sanitize(value) {
 const rule = (id, pattern, title, cause, steps, category = 'environment') => ({id, pattern, title, cause, steps, category});
 const compilerError = /^(.{1,512}\.(?:c|cc|cpp|cxx|h|hh|hpp|hxx)):(\d{1,9}):(\d{1,9}): (?:fatal )?error: (.+)$/i;
 const goTest = /^[ \t]*--- FAIL: ((?:Test|Example|Benchmark|Fuzz)(?![a-z])\S*)(?: \(\d+(?:\.\d+)?s\))?[ \t]*$/;
+// pytest's short test summary names the test; its FAILURES section, under a
+// "____ Class.test ____" header, prints each traceback frame as "file.py:N: ...".
+const pytestFailed = /^FAILED\s+((?:[A-Za-z]:)?[^\s:][^:]*\.py)::(.+?)(?: - .*)?$/;
+const pytestHeader = /^_{3,} (\S(?:.*\S)?) _{3,}$/;
+const pytestFrame = /^((?:[A-Za-z]:)?[^\s:][^:]*\.py):([1-9]\d{0,8}): ?(?:in \S+|[A-Za-z_][\w.]*)?[ \t]*$/;
 const goFrame = /^[ \t]+((?:[A-Za-z]:)?[^\s:][^:]*\.go):([1-9]\d{0,8})(?: \+0x[\da-f]+)?$/;
 export const rules = [
   rule('npm-peer', /\bERESOLVE\b|unable to resolve dependency tree/i, 'Dependency versions conflict', 'The package manager could not satisfy the dependency graph. Inspect peer ranges before changing versions.', ['npm --version', 'npm ls --all', 'git diff -- package.json package-lock.json'], 'dependencies'),
@@ -42,6 +47,7 @@ export const rules = [
   rule('dns', /\bENOTFOUND\b|\bEAI_AGAIN\b|Could not resolve host/i, 'DNS lookup failed', 'The host is invalid or the resolver/network is unavailable.', ['Verify the hostname and DNS from the same runner.', 'Retry only after checking transient network status.'], 'network'),
   rule('tls', /CERT_HAS_EXPIRED|SELF_SIGNED_CERT|unable to verify the first certificate/i, 'TLS certificate verification failed', 'The certificate chain, system time or trusted CA configuration is incorrect.', ['Check certificate expiry and system clock.', 'Install the correct trusted CA; keep certificate verification enabled.'], 'network'),
   rule('git-conflict', /CONFLICT \(|Merge conflict in|^<{7} /, 'Unresolved merge conflict', 'Git could not reconcile overlapping changes.', ['git status', 'Resolve conflict markers, review the combined behavior and rerun tests.'], 'git'),
+  rule('pytest-failure', pytestFailed, 'pytest test failed', 'pytest reported a failing test. The linked line is the last traceback frame, where the test stopped; it is not necessarily the root cause.', ['Rerun only the failing test with -vv, for example pytest path/to/test_file.py::test_name -vv.', 'Inspect the values at the linked line and recent changes to the code under test.'], 'tests'),
   rule('test-failure', /^(?:FAIL\s|FAILED\s|AssertionError\b)|\bTests:\s+\d+ failed/, 'Test assertion failed', 'Expected and actual behavior differ; a failing test alone does not establish the root cause.', ['Run the reported test in isolation.', 'Inspect the assertion diff and recent code changes.'], 'tests'),
   rule('cpp-compiler', compilerError, 'C/C++ compilation failed', 'The compiler rejected a source file or included header.', ['Check the first diagnostic at the indicated location.', 'For missing headers, verify the include paths and build dependencies.'], 'build'),
   rule('go-build', /^((?:[A-Za-z]:)?[^\s:][^:\t]*\.go):([1-9]\d{0,8}):([1-9]\d{0,8}):[ \t]+(?!(?:warning|note|info):)\S/, 'Go build diagnostic', 'Later compiler errors can follow from the first diagnostic.', ['Check the names and types at the reported file, line and column against their declarations.', 'go build <package>'], 'build'),
@@ -159,6 +165,12 @@ export function analyze(input) {
   const failedBuildPackages = new Set();
   const ambiguousVetPackages = new Set();
   let runningTest, goRuntimeFailure = null;
+  // A section title can repeat in another module. Keep only unambiguous lookups.
+  const pytestSections = new Map();
+  function rememberSection(key, section) {
+    pytestSections.set(key, pytestSections.has(key) ? null : section);
+  }
+  let pytestSection = null;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (line.startsWith('=== ')) {
@@ -173,6 +185,23 @@ export function analyze(input) {
       const done = /^[ \t]*--- (?:PASS|SKIP): (\S+)/.exec(line);
       if (done) goLocations.delete(done[1]);
       if (line === 'PASS' || line === 'FAIL') goLocations.clear();
+    }
+    const section = pytestHeader.exec(line);
+    if (section) {
+      pytestSection = {name: section[1], location: null};
+      rememberSection(section[1], pytestSection);
+    } else if (/^={3,} /.test(line)) {
+      pytestSection = null;
+      if (/^={3,} (?:test session starts|FAILURES) =+/.test(line)) pytestSections.clear();
+    } else if (/^-{3,} Captured /.test(line)) {
+      pytestSection = null;
+    } else if (pytestSection) {
+      const frame = pytestFrame.exec(line);
+      if (frame) {
+        if (!pytestSection.location)
+          rememberSection(frame[1] + '\0' + pytestSection.name, pytestSection);
+        pytestSection.location = {file: frame[1], line: Number(frame[2])};
+      }
     }
     const py = line.match(/File "([^"]+)", line (\d{1,9})\b/);
     if (py) pythonLocation = {file: py[1], line: Number(py[2])};
@@ -220,7 +249,13 @@ export function analyze(input) {
         location = goPanicLocation(lines, i);
         if (location === undefined) continue;
         goRuntimeFailure = r.id;
+      } else if (r.id === 'pytest-failure') {
+        // The header spells "file::Class::test" as "Class.test".
+        const name = match[2].replace(/::/g, '.');
+        const section = pytestSections.get(match[1] + '\0' + name) ?? pytestSections.get(name);
+        location = section?.location ?? null;
       } else if (r.id === 'test-failure') {
+        if (pytestFailed.test(line)) continue;
         const buildSummary = /^FAIL\t(\S+)\s+\[build failed\]$/.exec(line);
         if (buildSummary) {
           const pkg = buildSummary[1];
