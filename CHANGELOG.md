@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Extract and group Terraform (`plan` / `apply` / `validate`) box-drawing and plain `Error:` diagnostic blocks by `.tf` file and line without leaking block details (#27).
 - Report each pytest failure from the short test summary, located at the last traceback frame of its FAILURES section (default and `--tb=short`), without duplicating it as a generic test failure (#11).
 
 ## 0.1.0

@@ -27,7 +27,7 @@ test('groups missing includes across compilers and keeps other diagnostics separ
 test('all supported rule families have executable fixtures',()=>{
  const samples=['npm error ERESOLVE','ERR_PNPM_OUTDATED_LOCKFILE','YN0028: The lockfile would have been modified','npm ci requires lock sync','Missing script: test','Cannot find module x','ModuleNotFoundError: No module named x','ImportError: cannot import name x','error TS1234: x','EADDRINUSE','ENOSPC','OOMKilled','EACCES','Cannot connect to the Docker daemon','exec format error','ERROR [builder 4/6] RUN npm ci','password authentication failed','relation "foo" does not exist','ECONNREFUSED 5432','ENOTFOUND','CERT_HAS_EXPIRED','CONFLICT (content)','FAILED tests/test_x.py::test_y - assert 1 == 2','FAIL test'];
  samples.push('src/main.cc:5:1: error: expected expression');
- samples.push('main.go:4:9: undefined: value', '--- FAIL: TestTotal', 'panic: runtime error: index out of range');
+ samples.push('main.go:4:9: undefined: value', '--- FAIL: TestTotal', 'panic: runtime error: index out of range', '│ Error: Missing required argument');
  assert.equal(samples.length,rules.length);samples.forEach((s,i)=>assert.ok(analyze(s).findings.some(f=>f.id===rules[i].id),rules[i].id));
 });
 test('unknown logs are not claimed healthy and oversized logs fail',()=>{
@@ -505,4 +505,66 @@ test('pytest matches repeated test names by module, regardless of summary order'
     [{file: 'tests/test_second.py', line: 8}, 1],
     [{file: 'src/parser.py', line: 17}, 1],
   ]);
+});
+
+test('Terraform errors group by .tf file and line without leaking block details', () => {
+  const log = readFileSync(resolve('test/fixtures/terraform-errors.txt'), 'utf8');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.location, f.occurrences]), [
+    ['terraform', {file: 'main.tf', line: 12}, 2],
+    ['terraform', {file: 'modules/network/main.tf', line: 27}, 1],
+    ['terraform', null, 1],
+    ['terraform', {file: 'variables.tf', line: 5}, 1],
+  ]);
+  for (const f of report.findings) {
+    assert.equal(f.category, 'infrastructure');
+    assert.equal(f.automaticFix, false);
+    assert.ok(f.steps.length);
+  }
+  const output = cli(['analyze', '-', '--format', 'sarif', '--fail-on-findings'], log);
+  assert.equal(output.status, 1);
+  const results = JSON.parse(output.stdout).runs[0].results;
+  assert.deepEqual(results.map(r => r.locations?.[0]?.physicalLocation), [
+    {artifactLocation: {uri: 'main.tf'}, region: {startLine: 12}},
+    {artifactLocation: {uri: 'modules/network/main.tf'}, region: {startLine: 27}},
+    undefined,
+    {artifactLocation: {uri: 'variables.tf'}, region: {startLine: 5}},
+  ]);
+  assert.doesNotMatch(
+    output.stdout + JSON.stringify(report) + markdown(report),
+    /private_logs|internal_subnet|deploy_region|synthetic-lock-id|Missing required argument|Invalid CIDR block|acquiring the state lock/,
+  );
+});
+
+test('Terraform warnings, valid plans and unrelated Error lines report nothing', () => {
+  const log = readFileSync(resolve('test/fixtures/terraform-non-errors.txt'), 'utf8');
+  const report = analyze(log);
+  assert.equal(report.recognized, false);
+  assert.deepEqual(report.findings, []);
+});
+
+test('Terraform handles ANSI colors, .tfvars/.tf.json paths and omits unsafe paths', () => {
+  const log = [
+    '\x1b[31m│\x1b[0m \x1b[1m\x1b[31mError: Invalid value\x1b[0m',
+    '\x1b[31m│\x1b[0m',
+    '\x1b[31m│\x1b[0m   on envs/prod.tfvars line 4:',
+    '\x1b[31m╵\x1b[0m',
+    '│ Error: Unsupported block type',
+    '│   on stack.tf.json line 8, in resource "aws_instance" "web":',
+    '╵',
+    '│ Error: Invalid reference',
+    '│   on src/ação.tf line 3, in resource "null_resource" "demo":',
+    '╵',
+    '│ Error: Invalid reference',
+    '│   on ../outside.tf line 9, in resource "null_resource" "demo":',
+    '╵',
+  ].join('\n');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.location]), [
+    ['terraform', {file: 'envs/prod.tfvars', line: 4}],
+    ['terraform', {file: 'stack.tf.json', line: 8}],
+    ['terraform', {file: '[path omitted]', line: 3}],
+    ['terraform', {file: '[path omitted]', line: 9}],
+  ]);
+  assert.doesNotMatch(JSON.stringify(report) + markdown(report), /ação|outside\.tf|\x1b/);
 });
