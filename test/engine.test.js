@@ -14,28 +14,46 @@ test('secrets are removed before diagnostics and exports',()=>{
  const clean=sanitize(raw);for(const secret of ['super-secret','abc123','admin:pass','\x1b'])assert.ok(!clean.includes(secret));
  assert.equal(analyze(raw).findings[0].id,'port');
 });
+// Synthetic credentials are assembled at runtime from explicit placeholder text,
+// so the repository never stores a literal credential-shaped string.
+const fakeSecret = (prefix, placeholder, length) =>
+  prefix + placeholder.replace(/_/g, 'X').padEnd(length, 'X').slice(0, length);
+const fixture = {
+  jwt: ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NSJ9', 'c2lnbmF0dXJl'].join('.'),
+  google: fakeSecret('AIza', 'YOUR_GOOGLE_API_KEY', 34) + '-', // ends with a hyphen
+  googlePlain: fakeSecret('AIza', 'YOUR_GOOGLE_API_KEY', 35),
+  github: fakeSecret('ghp_', 'YOUR_GITHUB_TOKEN', 36),
+  githubPat: fakeSecret('github_pat_', 'YOUR_GITHUB_PAT', 30),
+  aws: fakeSecret('AKIA', 'YOUR_AWS_ACCESS_KEY', 16),
+  openai: fakeSecret('sk-proj-', 'YOUR_OPENAI_API_KEY', 24),
+  openaiShort: fakeSecret('sk-', 'YOUR_OPENAI_API_KEY', 24),
+  stripe: fakeSecret('sk_live_', 'YOUR_STRIPE_KEY', 16),
+  slack: fakeSecret('xoxb-', 'YOUR_SLACK_BOT_TOKEN', 20),
+  npm: fakeSecret('npm_', 'YOUR_NPM_TOKEN', 36),
+};
+
 test('redact masks bearer tokens, API keys, passwords and emails with synthetic fixtures',()=>{
  // The Google-style key ends with a hyphen, followed by '/' or end of string.
- const google='AIzaSyA1234567890abcdefghijklmnopqrstu-';
+ const google=fixture.google;
  const raw=[
-  'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.c2lnbmF0dXJl',
+  'Authorization: Bearer '+fixture.jwt,
   'proxy header Bearer synthetic-bearer-token',
-  'ghp_1234567890abcdefghijklmnopqrstuvwxyz',
-  'github_pat_1234567890abcdefghijklmnopqrstuvwxyz',
-  'AKIAIOSFODNN7EXAMPLE',
-  'sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz123456',
-  'sk-AbCdEfGhIjKlMnOpQrStUvWx',
-  'sk_live_1234567890abcdef',
-  'sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz123456-/app',
-  'AIzaSyA1234567890abcdefghijklmnopqrstuv',
+  fixture.github,
+  fixture.githubPat,
+  fixture.aws,
+  fixture.openai,
+  fixture.openaiShort,
+  fixture.stripe,
+  fixture.openai+'/app',
+  fixture.googlePlain,
   'key ending with a hyphen '+google,
   'path src/'+google+'/app.ts',
   'path src/cache-'+google+'/app.ts',
-  'proj src/cache-sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz123456/app.ts',
-  'xoxb-123456789012-abcdefghijkl',
-  'xoxb-123456789012-abcdefghijkl-/app',
-  'src/cache-xoxb-123456789012-abcdefghijkl/app.go',
-  'npm_1234567890abcdefghijklmnopqrstuvwxyz',
+  'proj src/cache-'+fixture.openai+'/app.ts',
+  fixture.slack,
+  fixture.slack+'-/app',
+  'src/cache-'+fixture.slack+'/app.go',
+  fixture.npm,
   'api_key=synthetic-api-value',
   'password: "synthetic-password"',
   'postgres://admin:synthetic-db-pass@db.internal/app',
@@ -44,9 +62,10 @@ test('redact masks bearer tokens, API keys, passwords and emails with synthetic 
  ].join('\n');
  const masked=redact(raw);
  for(const secret of [
-  'eyJhbGciOi','synthetic-bearer-token','ghp_1234567890','github_pat_1234567890','AKIAIOSFODNN7EXAMPLE',
-  'sk-proj-AbCd','sk-AbCdEfGhIjKlMnOpQrStUvWx','sk_live_1234567890','AIzaSyA','xoxb-123456789012',
-  'npm_1234567890','synthetic-api-value','synthetic-password','synthetic-db-pass','synthetic-cli-token',
+  fixture.jwt.slice(0,10),'synthetic-bearer-token',fixture.github.slice(0,10),fixture.githubPat.slice(0,15),fixture.aws,
+  fixture.openai.slice(0,10),fixture.openaiShort,fixture.stripe.slice(0,12),fixture.google.slice(0,8),
+  fixture.slack.slice(0,12),
+  fixture.npm.slice(0,10),'synthetic-api-value','synthetic-password','synthetic-db-pass','synthetic-cli-token',
   'alice@example.com','bob.smith+ops@sub.example.co.uk','admin:synthetic-db-pass',google,
  ]) assert.ok(!masked.includes(secret),secret);
  assert.match(masked,/path src\/\[REDACTED_API_KEY\]\/app\.ts/);

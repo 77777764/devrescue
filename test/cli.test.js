@@ -36,26 +36,33 @@ test('CLI --top <N> and --top=<N> limit output; invalid values exit 2', () => {
 });
 
 test('--redact masks secrets and emails in text, Markdown, JSON, SARIF, summaries and --output', t => {
+  // Synthetic secrets are assembled at runtime from explicit placeholder text,
+  // so the repository never stores a literal credential-shaped string.
+  const fakeSecret = (prefix, placeholder, length) =>
+    prefix + placeholder.replace(/_/g, 'X').padEnd(length, 'X').slice(0, length);
   // The Google-style key ends with '-' so its path boundary is non-word on both sides.
-  const googleKey = 'AIzaSyA1234567890abcdefghijklmnopqrstu-';
+  const googleKey = fakeSecret('AIza', 'YOUR_GOOGLE_API_KEY', 34) + '-';
+  const openaiKey = fakeSecret('sk-proj-', 'YOUR_OPENAI_API_KEY', 24);
+  const slackKey = fakeSecret('xoxb-', 'YOUR_SLACK_BOT_TOKEN', 20);
+  const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const log = [
-    `src/alice@example.com/${googleKey}/sk-proj-AbCdEfGhIjKlMnOpQrStUvWx/app.ts(45,7): error TS2322: mismatch`,
-    'src/cache-xoxb-123456789012-abcdefghijkl/app.go:3:4: undefined: x',
+    `src/alice@example.com/${googleKey}/${openaiKey}/app.ts(45,7): error TS2322: mismatch`,
+    `src/cache-${slackKey}/app.go:3:4: undefined: x`,
   ].join('\n');
-  const secrets = /alice@example\.com|alice%40example\.com|AIzaSyA1234567890abcdefghijklmnopqrstu-|sk-proj-AbCdEfGhIjKlMnOpQrStUvWx|xoxb-123456789012-abcdefghijkl/;
+  const secrets = new RegExp(['alice@example\\.com', 'alice%40example\\.com', escapeRe(googleKey), escapeRe(openaiKey), escapeRe(slackKey)].join('|'));
   // Without --redact the existing report still contains the fake values.
   for (const args of [[], ['--markdown'], ['--json'], ['--format', 'sarif']]) {
     const plain = cli(['analyze', '-', ...args], log).stdout;
     assert.ok(plain.includes(googleKey), args.join(' '));
-    assert.ok(plain.includes('sk-proj-AbCdEfGhIjKlMnOpQrStUvWx'), args.join(' '));
-    assert.ok(plain.includes('xoxb-123456789012-abcdefghijkl'), args.join(' '));
+    assert.ok(plain.includes(openaiKey), args.join(' '));
+    assert.ok(plain.includes(slackKey), args.join(' '));
   }
   assert.match(cli(['analyze', '-', '--json'], log).stdout, /alice@example\.com/);
   // The hyphen before the Slack-style key is the only sensitive value in this path,
   // so SARIF keeps the location and its URI would expose a missed match.
   const plainSarif = JSON.parse(cli(['analyze', '-', '--format', 'sarif'], log).stdout).runs[0].results;
   assert.equal(plainSarif[1].locations[0].physicalLocation.artifactLocation.uri,
-    'src/cache-xoxb-123456789012-abcdefghijkl/app.go');
+    `src/cache-${slackKey}/app.go`);
   const dir = mkdtempSync(join(tmpdir(), 'devrescue-redact-'));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   const summary = join(dir, 'summary.md');
@@ -81,7 +88,7 @@ test('--redact masks secrets and emails in text, Markdown, JSON, SARIF, summarie
     }
   }
   const summaryText = readFileSync(summary, 'utf8');
-  assert.doesNotMatch(summaryText, /alice|sk-proj-AbCd|AIzaSyA|xoxb-123456789012/);
+  assert.doesNotMatch(summaryText, new RegExp(['alice', escapeRe(openaiKey), escapeRe(googleKey), escapeRe(slackKey)].join('|')));
   assert.match(summaryText, /REDACTED&#95;EMAIL/);
   const out = join(dir, 'reports', 'redacted.json');
   const written = cli(['analyze', '-', '--redact', '--json', '--output', out], log);
