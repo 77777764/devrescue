@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {analyze,sanitize,compare,markdown,junit,MAX_BYTES,rules} from '../src/engine.js';
+import {analyze,sanitize,redact,compare,markdown,junit,MAX_BYTES,rules} from '../src/engine.js';
 test('deduplicates exact compiler locations, keeps independent locations',()=>{
  const r=analyze('src/api.ts(45,7): error TS2322: mismatch\nsrc/api.ts(45,7): error TS2322: mismatch\nsrc/api.ts:46:2 error TS2322: mismatch');
  assert.equal(r.findings.length,2);assert.equal(r.findings[0].occurrences,2);assert.deepEqual(r.findings[0].location,{file:'src/api.ts',line:45,column:7});
@@ -13,6 +13,147 @@ test('secrets are removed before diagnostics and exports',()=>{
  const raw='password="super-secret"\nAuthorization: Bearer abc123\npostgresql://admin:pass@private/db\nghp_abc123\n\x1b[31mEADDRINUSE\x1b[0m';
  const clean=sanitize(raw);for(const secret of ['super-secret','abc123','admin:pass','\x1b'])assert.ok(!clean.includes(secret));
  assert.equal(analyze(raw).findings[0].id,'port');
+});
+// Synthetic credentials are assembled at runtime from explicit placeholder text,
+// so the repository never stores a literal credential-shaped string.
+const fakeSecret = (prefix, placeholder, length) =>
+  prefix + placeholder.replace(/_/g, 'X').padEnd(length, 'X').slice(0, length);
+const fixture = {
+  jwt: ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NSJ9', 'c2lnbmF0dXJl'].join('.'),
+  google: fakeSecret('AIza', 'YOUR_GOOGLE_API_KEY', 34) + '-', // ends with a hyphen
+  googlePlain: fakeSecret('AIza', 'YOUR_GOOGLE_API_KEY', 35),
+  github: fakeSecret('ghp_', 'YOUR_GITHUB_TOKEN', 36),
+  githubPat: fakeSecret('github_pat_', 'YOUR_GITHUB_PAT', 30),
+  aws: fakeSecret('AKIA', 'YOUR_AWS_ACCESS_KEY', 16),
+  openai: fakeSecret('sk-proj-', 'YOUR_OPENAI_API_KEY', 24),
+  openaiShort: fakeSecret('sk-', 'YOUR_OPENAI_API_KEY', 24),
+  stripe: fakeSecret('sk_live_', 'YOUR_STRIPE_KEY', 16),
+  slack: fakeSecret('xoxb-', 'YOUR_SLACK_BOT_TOKEN', 20),
+  npm: fakeSecret('npm_', 'YOUR_NPM_TOKEN', 36),
+};
+
+test('redact masks bearer tokens, API keys, passwords and emails with synthetic fixtures',()=>{
+ // The Google-style key ends with a hyphen, followed by '/' or end of string.
+ const google=fixture.google;
+ const raw=[
+  'Authorization: Bearer '+fixture.jwt,
+  'proxy header Bearer synthetic-bearer-token',
+  fixture.github,
+  fixture.githubPat,
+  fixture.aws,
+  fixture.openai,
+  fixture.openaiShort,
+  fixture.stripe,
+  fixture.openai+'/app',
+  fixture.googlePlain,
+  'key ending with a hyphen '+google,
+  'path src/'+google+'/app.ts',
+  'path src/cache-'+google+'/app.ts',
+  'proj src/cache-'+fixture.openai+'/app.ts',
+  fixture.slack,
+  fixture.slack+'-/app',
+  'src/cache-'+fixture.slack+'/app.go',
+  fixture.npm,
+  'api_key=synthetic-api-value',
+  'password: "synthetic-password"',
+  'postgres://admin:synthetic-db-pass@db.internal/app',
+  '--password synthetic-cli-token',
+  'reach alice@example.com or bob.smith+ops@sub.example.co.uk',
+ ].join('\n');
+ const masked=redact(raw);
+ for(const secret of [
+  fixture.jwt.slice(0,10),'synthetic-bearer-token',fixture.github.slice(0,10),fixture.githubPat.slice(0,15),fixture.aws,
+  fixture.openai.slice(0,10),fixture.openaiShort,fixture.stripe.slice(0,12),fixture.google.slice(0,8),
+  fixture.slack.slice(0,12),
+  fixture.npm.slice(0,10),'synthetic-api-value','synthetic-password','synthetic-db-pass','synthetic-cli-token',
+  'alice@example.com','bob.smith+ops@sub.example.co.uk','admin:synthetic-db-pass',google,
+ ]) assert.ok(!masked.includes(secret),secret);
+ assert.match(masked,/path src\/\[REDACTED_API_KEY\]\/app\.ts/);
+ assert.match(masked,/path src\/cache-\[REDACTED_API_KEY\]\/app\.ts/);
+ assert.match(masked,/proj src\/cache-\[REDACTED_API_KEY\]\/app\.ts/);
+ assert.match(masked,/^src\/cache-\[REDACTED_API_KEY\]\/app\.go$/m);
+ assert.match(masked,/^\[REDACTED_API_KEY\]\/app$/m);
+ assert.match(masked,/Authorization: \[REDACTED\]/);
+ assert.match(masked,/Bearer \[REDACTED_TOKEN\]/);
+ assert.match(masked,/api_key=\[REDACTED_API_KEY\]/);
+ assert.match(masked,/password: "\[REDACTED_PASSWORD\]"/);
+ assert.match(masked,/postgres:\/\/admin:\[REDACTED_PASSWORD\]@db\.internal\/app/);
+ assert.match(masked,/--password \[REDACTED\]/);
+ assert.equal(redact(masked),masked);
+ assert.deepEqual(redact({note:'mail alice@example.com',count:2,steps:['--password synthetic']}),
+  {note:'mail [REDACTED_EMAIL]',count:2,steps:['--password [REDACTED]']});
+});
+test('redact masks complete quoted password and token values and keeps neighboring fields',()=>{
+ const raw=[
+  '--password "demo value with, punctuation!" --verbose',
+  "--token='another demo; value?' --safe keep-me",
+  '--api-key="multi word key!" --next harmless',
+  'password: "demo value, with punctuation!" trailing=ok',
+  "passwd='single quoted; secret value' after=kept",
+  '"password": "json demo value!", "harmless": "keep-this"',
+  'api_key: "multi word api key!" following=kept',
+  'token="quoted token value" ok=1',
+  'password: "it\'s a demo, value!" after=kept',
+ ].join('\n');
+ const masked=redact(raw);
+ for(const secret of ['demo value','punctuation!','another demo','single quoted','json demo value!','multi word api key!','quoted token value',"it's a demo"])
+  assert.ok(!masked.includes(secret),secret);
+ for(const kept of ['--verbose','--safe keep-me','--next harmless','trailing=ok','after=kept','"harmless": "keep-this"','following=kept','ok=1'])
+  assert.ok(masked.includes(kept),kept);
+ assert.match(masked,/--password "\[REDACTED\]" --verbose/);
+ assert.match(masked,/--token='\[REDACTED\]' --safe keep-me/);
+ assert.match(masked,/--api-key="\[REDACTED\]" --next harmless/);
+ assert.match(masked,/password: "\[REDACTED_PASSWORD\]" trailing=ok/);
+ assert.match(masked,/passwd='\[REDACTED_PASSWORD\]' after=kept/);
+ assert.match(masked,/"password": "\[REDACTED_PASSWORD\]", "harmless": "keep-this"/);
+ assert.match(masked,/api_key: "\[REDACTED_API_KEY\]" following=kept/);
+ assert.match(masked,/token="\[REDACTED\]" ok=1/);
+ assert.match(masked,/password: "\[REDACTED_PASSWORD\]" after=kept/);
+ assert.equal(redact(masked),masked);
+});
+test('redact masks unterminated quoted values and escaped delimiters up to the line boundary',()=>{
+ const raw=[
+  'password: "demosecret',
+  'next=line-kept',
+  "--token 'tokensecret",
+  'safe=ok',
+  '"password": "jsonsecret',
+  'after=kept',
+  'password: "escape \\"quoted\\" value" trailing=ok',
+  '--password "argsecret \\"quoted\\" value" --after kept',
+  'token="backslash \\\\ value" ok=1',
+  'password: "trailing backslash \\',
+  'last=kept',
+ ].join('\n');
+ const masked=redact(raw);
+ for(const secret of ['demosecret','tokensecret','jsonsecret','escape','quoted','argsecret','backslash','trailing backslash'])
+  assert.ok(!masked.includes(secret),secret);
+ for(const kept of ['next=line-kept','safe=ok','after=kept','trailing=ok','--after kept','ok=1','last=kept'])
+  assert.ok(masked.includes(kept),kept);
+ assert.match(masked,/^password: "\[REDACTED_PASSWORD\]\nnext=line-kept$/m);
+ assert.match(masked,/^--token '\[REDACTED\]\nsafe=ok$/m);
+ assert.match(masked,/^"password": "\[REDACTED_PASSWORD\]\nafter=kept$/m);
+ assert.match(masked,/^password: "\[REDACTED_PASSWORD\]" trailing=ok$/m);
+ assert.match(masked,/^--password "\[REDACTED\]" --after kept$/m);
+ assert.match(masked,/^token="\[REDACTED\]" ok=1$/m);
+ assert.match(masked,/^password: "\[REDACTED_PASSWORD\]\nlast=kept$/m);
+ assert.equal(redact(masked),masked);
+});
+test('redact leaves lookalike versions, scoped packages and plain text unchanged',()=>{
+ const safe=[
+  'added 42 packages, npm@10.9.3',
+  'node_modules/@types/node version 22.5.0',
+  'user@localhost and @scope/package',
+  'sk-learn-to-rank-pipeline is not a key',
+  'AKIA is a prefix and sk- is not a key',
+  'password: ',
+  'https://example.com/docs?tab=usage',
+  'sku-1234567890123456789012345',
+  'src/api.ts(45,7): error TS2322: mismatch',
+ ].join('\n');
+ assert.equal(redact(safe),safe);
+ assert.equal(redact(''),'');
+ assert.equal(redact('plain text'),'plain text');
 });
 test('groups missing includes across compilers and keeps other diagnostics separate',()=>{
  const input=readFileSync(new URL('./fixtures/cpp.txt',import.meta.url),'utf8');
