@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The Workbench log box accepts a dropped `.log`, `.txt` or text file, read with the same UTF-8 and 2 MiB checks as Upload, and highlights while a file is dragged over it (#15).
 - Report Maven, javac and Kotlin compiler errors at their file and line without counting Maven's `Failed to execute goal` repeat, group Gradle and Maven dependency resolution failures, and use Gradle's `FAILURE` or Maven's `BUILD FAILURE` as a lead only when nothing more specific matched (#25).
 - Extract and group Terraform (`plan` / `apply` / `validate`) box-drawing and plain `Error:` diagnostic blocks by `.tf` file and line without leaking block details (#27).
 - Report Rust compiler errors at rustc's `-->` location, including `--error-format=short`, with the error code or denied Clippy lint in the title and an `--explain` step, and Rust panics at the reported file and line. Duplicates at one location are grouped (#9).
