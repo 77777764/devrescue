@@ -29,6 +29,7 @@ test('all supported rule families have executable fixtures',()=>{
  samples.push('src/main.cc:5:1: error: expected expression');
  samples.push('main.go:4:9: undefined: value', '--- FAIL: TestTotal', 'panic: runtime error: index out of range', '│ Error: Missing required argument');
  samples.push('error[E0308]: mismatched types\n --> src/main.rs:4:18', "thread 'main' panicked at src/main.rs:2:5:");
+ samples.push('Program.cs(5,31): error CS1002: ; expected', '  Failed App.Tests.Total [1 ms]');
  assert.equal(samples.length,rules.length);samples.forEach((s,i)=>assert.ok(analyze(s).findings.some(f=>f.id===rules[i].id),rules[i].id));
 });
 test('unknown logs are not claimed healthy and oversized logs fail',()=>{
@@ -590,6 +591,52 @@ test('Rust warnings, passing tests and quoted panics report nothing', () => {
   assert.deepEqual(report.findings, []);
 });
 
+test('C# compiler errors and .NET test failures are located once per file and line', () => {
+  const log = readFileSync(resolve('test/fixtures/dotnet-failures.txt'), 'utf8');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.title, f.location, f.occurrences]), [
+    ['dotnet-compiler', 'C# compiler error CS1002', {file:'/home/runner/work/shop/src/Shop/Program.cs', line:5, column:31}, 1],
+    ['dotnet-compiler', 'C# compiler error CS0103', {file:'/home/runner/work/shop/src/Shop/Cart.cs', line:18, column:20}, 2],
+    ['dotnet-compiler', 'C# compiler error CS0029', {file:'[path omitted]', line:42, column:9}, 1],
+    ['dotnet-test', '.NET test failed', {file:'/home/runner/work/shop/tests/Shop.Tests/CartTests.cs', line:15}, 1],
+    ['dotnet-test', '.NET test failed', {file:'/home/runner/work/shop/src/Shop/Pricing.cs', line:27}, 2],
+    ['dotnet-test', '.NET test failed', null, 1],
+  ]);
+  assert.deepEqual(report.findings.map(f => f.category), ['build', 'build', 'build', 'tests', 'tests', 'tests']);
+  const output = cli(['analyze','-','--format','sarif','--fail-on-findings'], log);
+  assert.equal(output.status, 1);
+  assert.doesNotMatch(output.stdout + JSON.stringify(report) + markdown(report),
+    /totl|Shop\.csproj|TargetFramework|Total_AddsItems|Parse_RejectsEmpty|Checkout_TimesOut|Values differ|FormatException|CS0168/);
+});
+
+test('MSBuild summary repeats count only for errors that were not already reported', () => {
+  const error = 'src/App/Program.cs(3,1): error CS1513: } expected [src/App/App.csproj]';
+  const once = analyze([error, '', 'Build FAILED.', '', error, '    0 Warning(s)', '    1 Error(s)'].join('\n'));
+  assert.deepEqual(once.findings.map(f => f.occurrences), [1]);
+  const summaryOnly = analyze(['Build FAILED.', error, '    1 Error(s)'].join('\n'));
+  assert.deepEqual(summaryOnly.findings.map(f => [f.id, f.location]), [['dotnet-compiler', {file:'src/App/Program.cs', line:3, column:1}]]);
+  const nextBuild = analyze([error, 'Build FAILED.', error, '    1 Error(s)', error].join('\n'));
+  assert.deepEqual(nextBuild.findings.map(f => f.occurrences), [2]);
+});
+
+test('a .NET test without a stack trace does not borrow the next test frame', () => {
+  const log = [
+    '  Failed App.Tests.First [1 s]',
+    '  Error Message:',
+    '   Test exceeded the timeout.',
+    '  Failed App.Tests.Second [2 ms]',
+    '  Stack Trace:',
+    '     at App.Tests.Second() in /src/App.Tests/SecondTests.cs:line 9',
+  ].join('\n');
+  assert.deepEqual(analyze(log).findings.map(f => f.location), [null, {file:'/src/App.Tests/SecondTests.cs', line:9}]);
+});
+
+test('.NET warnings, passing and skipped tests and lookalike lines report nothing', () => {
+  const report = analyze(readFileSync(resolve('test/fixtures/dotnet-non-failures.txt'), 'utf8'));
+  assert.equal(report.recognized, false);
+  assert.deepEqual(report.findings, []);
+});
+
 test('Terraform handles ANSI colors, .tfvars/.tf.json paths and omits unsafe paths', () => {
   const log = [
     '\x1b[31m│\x1b[0m \x1b[1m\x1b[31mError: Invalid value\x1b[0m',
@@ -624,5 +671,15 @@ test('Rust patterns stay linear on long lines', () => {
     'error: ' + 'a'.repeat(16000),
     'a'.repeat(16000) + '.rs:1',
   ]) analyze(line);
+  assert.ok(performance.now() - start < 2000);
+});
+
+test('.NET patterns stay linear on long lines', () => {
+  const start = performance.now();
+  analyze(['  Failed A.B [1 ms]', '   at ' + ' in a'.repeat(3000)].join('\n'));
+  analyze(['  Failed A.B [1 ms]', '   at ' + ' in a'.repeat(3000) + '.cs:line 1'].join('\n'));
+  analyze('a'.repeat(16000) + '.cs(1,1): error CS1002: x');
+  analyze('a('.repeat(8000));
+  analyze('  Failed x' + ' [1'.repeat(5000));
   assert.ok(performance.now() - start < 2000);
 });
