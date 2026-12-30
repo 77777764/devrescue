@@ -2,7 +2,8 @@
 export const MAX_BYTES = 2 * 1024 * 1024;
 export function stripAnsi(value) {
   return String(value)
-    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    // A truncated terminal title must not consume subsequent log lines.
+    .replace(/\x1b\][^\r\n\x07\x1b]*(?:\x07|\x1b\\)?/g, '')
     .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
     .replace(/\x1b[@-Z\\-_]/g, '');
 }
