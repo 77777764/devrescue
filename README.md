@@ -61,6 +61,7 @@ node bin/devrescue.js analyze examples/build.log --markdown
 node bin/devrescue.js analyze examples/build.log --json
 node bin/devrescue.js analyze examples/build.log --format sarif > findings.sarif
 node bin/devrescue.js analyze examples/build.log --top 3
+node bin/devrescue.js analyze examples/build.log --no-color # also honoured via NO_COLOR / non-TTY stdout
 node bin/devrescue.js doctor .
 ```
 
