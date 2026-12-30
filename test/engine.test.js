@@ -30,6 +30,7 @@ test('all supported rule families have executable fixtures',()=>{
  samples.push('main.go:4:9: undefined: value', '--- FAIL: TestTotal', 'panic: runtime error: index out of range', '│ Error: Missing required argument');
  samples.push('error[E0308]: mismatched types\n --> src/main.rs:4:18', "thread 'main' panicked at src/main.rs:2:5:");
  samples.push('Program.cs(5,31): error CS1002: ; expected', '  Failed App.Tests.Total [1 ms]');
+ samples.push('Main.java:3: error: cannot find symbol', '   > Could not find com.example:lib:1.0.', 'FAILURE: Build failed with an exception.');
  assert.equal(samples.length,rules.length);samples.forEach((s,i)=>assert.ok(analyze(s).findings.some(f=>f.id===rules[i].id),rules[i].id));
 });
 test('unknown logs are not claimed healthy and oversized logs fail',()=>{
@@ -681,5 +682,45 @@ test('.NET patterns stay linear on long lines', () => {
   analyze('a'.repeat(16000) + '.cs(1,1): error CS1002: x');
   analyze('a('.repeat(8000));
   analyze('  Failed x' + ' [1'.repeat(5000));
+  assert.ok(performance.now() - start < 2000);
+});
+
+test('Maven, javac and Kotlin errors are located once; dependency failures group', () => {
+  const log = readFileSync(resolve('test/fixtures/jvm-failures.txt'), 'utf8');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.title, f.location, f.occurrences]), [
+    ['jvm-compiler', 'Java compilation failed', {file:'/home/runner/work/shop/src/main/java/com/shop/Cart.java', line:12, column:25}, 1],
+    ['jvm-compiler', 'Java compilation failed', {file:'[path omitted]', line:42, column:9}, 1],
+    ['jvm-compiler', 'Kotlin compilation failed', {file:'/home/runner/work/shop/app/src/main/kotlin/com/shop/Order.kt', line:18, column:16}, 1],
+    ['jvm-compiler', 'Kotlin compilation failed', {file:'/home/runner/work/shop/app/src/main/kotlin/com/shop/Legacy.kt', line:7, column:3}, 1],
+    ['jvm-compiler', 'Java compilation failed', {file:'/home/runner/work/shop/core/src/main/java/com/shop/Stock.java', line:30}, 1],
+    ['jvm-dependency', 'Java dependency could not be resolved', null, 3],
+  ]);
+  assert.deepEqual(report.findings.map(f => f.category), ['build', 'build', 'build', 'build', 'build', 'dependencies']);
+  const output = cli(['analyze','-','--format','sarif','--fail-on-findings'], log);
+  assert.equal(output.status, 1);
+  assert.doesNotMatch(output.stdout + JSON.stringify(report) + markdown(report),
+    /totl|incompatible types|Expecting member|qty|missing-lib|other-lib|com\.shop:api/);
+});
+
+test('a Gradle or Maven failure summary is a lead only when nothing more specific matched', () => {
+  assert.deepEqual(analyze('> Task :test FAILED\n\nFAILURE: Build failed with an exception.\n\n* What went wrong:\nExecution failed for task \':test\'.').findings
+    .map(f => [f.id, f.title, f.location]), [['jvm-build-failed', 'Gradle build failed', null]]);
+  assert.deepEqual(analyze('[INFO] BUILD FAILURE\n[INFO] Total time: 1 s').findings.map(f => f.title), ['Maven build failed']);
+  assert.deepEqual(analyze('Main.java:3: error: x\nFAILURE: Build failed with an exception.').findings.map(f => f.id), ['jvm-compiler']);
+});
+
+test('Java and Kotlin warnings and successful builds report nothing', () => {
+  const report = analyze(readFileSync(resolve('test/fixtures/jvm-non-failures.txt'), 'utf8'));
+  assert.equal(report.recognized, false);
+  assert.deepEqual(report.findings, []);
+});
+
+test('JVM patterns stay linear on long lines', () => {
+  const start = performance.now();
+  analyze('[ERROR] ' + 'a'.repeat(16000) + '.java:[1');
+  analyze('e: file://' + 'a'.repeat(16000) + '.kt: (1');
+  analyze('   > Could not find ' + 'a:'.repeat(8000));
+  analyze('a'.repeat(16000) + '.java:1: warn');
   assert.ok(performance.now() - start < 2000);
 });

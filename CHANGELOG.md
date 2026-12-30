@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Report Maven, javac and Kotlin compiler errors at their file and line without counting Maven's `Failed to execute goal` repeat, group Gradle and Maven dependency resolution failures, and use Gradle's `FAILURE` or Maven's `BUILD FAILURE` as a lead only when nothing more specific matched (#25).
 - Extract and group Terraform (`plan` / `apply` / `validate`) box-drawing and plain `Error:` diagnostic blocks by `.tf` file and line without leaking block details (#27).
 - Report Rust compiler errors at rustc's `-->` location, including `--error-format=short`, with the error code or denied Clippy lint in the title and an `--explain` step, and Rust panics at the reported file and line. Duplicates at one location are grouped (#9).
 - Report C# compiler errors (`File.cs(line,col): error CSxxxx`) with the code in the title, without counting MSBuild's `Build FAILED.` summary twice, and `dotnet test` failures at the first stack frame with a source location (#26).

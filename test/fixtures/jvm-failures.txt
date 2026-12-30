@@ -1,0 +1,49 @@
+[INFO] --- maven-compiler-plugin:3.13.0:compile (default-compile) @ shop ---
+[INFO] Compiling 12 source files with javac [debug target 17] to target/classes
+[INFO] -------------------------------------------------------------
+[ERROR] COMPILATION ERROR :
+[INFO] -------------------------------------------------------------
+[ERROR] /home/runner/work/shop/src/main/java/com/shop/Cart.java:[12,25] cannot find symbol
+  symbol:   variable totl
+  location: class com.shop.Cart
+[ERROR] /C:/src/shop/src/main/java/com/shop/Pricing.java:[42,9] incompatible types: java.lang.String cannot be converted to int
+[INFO] 2 errors
+[INFO] -------------------------------------------------------------
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD FAILURE
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  2.345 s
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.13.0:compile (default-compile) on project shop: Compilation failure: Compilation failure:
+[ERROR] /home/runner/work/shop/src/main/java/com/shop/Cart.java:[12,25] cannot find symbol
+[ERROR]   symbol:   variable totl
+[ERROR]   location: class com.shop.Cart
+[ERROR] /C:/src/shop/src/main/java/com/shop/Pricing.java:[42,9] incompatible types: java.lang.String cannot be converted to int
+[ERROR] -> [Help 1]
+> Task :app:compileKotlin FAILED
+e: file:///home/runner/work/shop/app/src/main/kotlin/com/shop/Order.kt:18:16 Unresolved reference 'totl'.
+e: /home/runner/work/shop/app/src/main/kotlin/com/shop/Legacy.kt: (7, 3): Expecting member declaration
+> Task :core:compileJava FAILED
+/home/runner/work/shop/core/src/main/java/com/shop/Stock.java:30: error: cannot find symbol
+        return qty;
+               ^
+  symbol:   variable qty
+  location: class Stock
+1 error
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':core:compileJava'.
+> Compilation failed; see the compiler error output for details.
+
+BUILD FAILED in 4s
+* What went wrong:
+Execution failed for task ':app:compileJava'.
+> Could not resolve all files for configuration ':app:compileClasspath'.
+   > Could not find com.example:missing-lib:1.0.0.
+     Searched in the following locations:
+       - https://repo.maven.apache.org/maven2/com/example/missing-lib/1.0.0/missing-lib-1.0.0.pom
+     Required by:
+         project :app
+   > Could not find com.example:other-lib:2.1.
+[ERROR] Failed to execute goal on project api: Could not resolve dependencies for project com.shop:api:jar:1.0: The following artifacts could not be resolved: com.example:missing-lib:jar:1.0.0 (absent): Could not find artifact com.example:missing-lib:jar:1.0.0 in central (https://repo.maven.apache.org/maven2) -> [Help 1]

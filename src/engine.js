@@ -24,6 +24,15 @@ const pytestFailed = /^FAILED\s+((?:[A-Za-z]:)?[^\s:][^:]*\.py)::(.+?)(?: - .*)?
 const pytestHeader = /^_{3,} (\S(?:.*\S)?) _{3,}$/;
 const pytestFrame = /^((?:[A-Za-z]:)?[^\s:][^:]*\.py):([1-9]\d{0,8}): ?(?:in \S+|[A-Za-z_][\w.]*)?[ \t]*$/;
 const goFrame = /^[ \t]+((?:[A-Za-z]:)?[^\s:][^:]*\.go):([1-9]\d{0,8})(?: \+0x[\da-f]+)?$/;
+// Maven prints "[ERROR] /path/File.java:[line,col] message" ("/C:/..." on Windows),
+// javac under Gradle "File.java:line: error: message", and Kotlin
+// "e: file:///path/File.kt:line:col message" or, before 2.0, "e: /path/File.kt: (line, col): message".
+const mavenError = /^\[ERROR\] (?:\/(?=[A-Za-z]:))?((?:[A-Za-z]:)?[^\s:[][^:[]*\.(?:java|kt|scala|groovy)):\[([1-9]\d{0,8}),(\d{1,9})\] \S/;
+const javacError = /^((?:[A-Za-z]:)?[^\s:][^:]*\.java):([1-9]\d{0,8}): error: \S/;
+const kotlinError = /^e: (?:file:\/\/(?:\/(?=[A-Za-z]:))?)?((?:[A-Za-z]:)?[^\s:][^:]*\.kts?)(?::([1-9]\d{0,8}):(\d{1,9}) |: \(([1-9]\d{0,8}), (\d{1,9})\): )\S/;
+const jvmCompilerError = new RegExp([mavenError, javacError, kotlinError].map(r => r.source).join('|'));
+const jvmDependency = /^\s*> Could not (?:find|resolve) [\w.-]+:[\w.-]+(?::[\w.+\[\](),-]+)?\.?$|^\[ERROR\] Failed to execute goal on project \S+: Could not resolve dependencies for project /;
+const jvmBuildFailed = /^FAILURE: Build failed with an exception\.$|^\[(?:INFO|ERROR)\] BUILD FAILURE$/;
 // Terraform 0.15+ / OpenTofu prints box-drawing "│ Error:" blocks; older or
 // stripped logs use plain "Error:" followed by "on <file>.tf line <N>".
 const terraformError = /^[ \t]*(?:│[ \t]*)?Error:[ \t]+\S/;
@@ -77,6 +86,9 @@ export const rules = [
   rule('rust-panic', rustPanic, 'Rust panic', 'A Rust thread panicked at the reported location; under cargo test, the test running on that thread failed.', ['Rerun with RUST_BACKTRACE=1 to print the call stack, for example RUST_BACKTRACE=1 cargo test <test_name>.', 'Inspect the values used at the reported line.'], 'runtime'),
   rule('dotnet-compiler', csharpError, 'C# compilation failed', 'The C# compiler rejected the code at the reported location. Later errors can follow from the first one.', ['dotnet build', 'Fix the first error at the reported location, then rebuild.'], 'build'),
   rule('dotnet-test', dotnetFailed, '.NET test failed', 'dotnet test reported a failing test. The linked line is the first stack frame with a source location, where the test stopped; it is not necessarily the root cause.', ['Rerun only the failing test, for example dotnet test --filter "FullyQualifiedName~<TestName>".', 'Inspect the values at the linked line and recent changes to the code under test.'], 'tests'),
+  rule('jvm-compiler', jvmCompilerError, 'Java compilation failed', 'javac or kotlinc rejected the code at the reported location. Later errors can follow from the first one.', ['Fix the first error at the reported location, then rebuild.', 'Rebuild with the same JDK and build tool version the CI uses.'], 'build'),
+  rule('jvm-dependency', jvmDependency, 'Java dependency could not be resolved', 'Gradle or Maven could not find or download a declared dependency.', ['Check the coordinates and version in the build file, and that the repository that hosts the artifact is configured and reachable.', 'Rerun with --refresh-dependencies (Gradle) or -U (Maven) only after checking the coordinates.'], 'dependencies'),
+  rule('jvm-build-failed', jvmBuildFailed, 'Java build failed', 'The build tool reported a failure without a compiler or dependency error that DevRescue recognizes.', ['Read the "What went wrong" section (Gradle) or the first [ERROR] lines (Maven) above this line.', 'Rerun with --stacktrace (Gradle) or -e (Maven) to see the full cause.'], 'build'),
 ];
 const omittedPath = '[path omitted]';
 const privateKeys = new WeakMap();
@@ -246,10 +258,14 @@ export function analyze(input) {
   let pytestSection = null;
   // MSBuild repeats each error between "Build FAILED." and "N Error(s)".
   let msbuildSummary = false;
+  // Maven repeats each compiler error between "Failed to execute goal" and "-> [Help 1]".
+  let mavenSummary = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (line === 'Build FAILED.') msbuildSummary = true;
     else if (/^\s*\d+ Error\(s\)$/.test(line)) msbuildSummary = false;
+    if (/^\[ERROR\] Failed to execute goal .*: Compilation failure/.test(line)) mavenSummary = true;
+    else if (line === '[ERROR] -> [Help 1]') mavenSummary = false;
     if (line.startsWith('=== ')) {
       runningTest = /^=== (?:RUN|CONT|NAME)\s+(\S+)/.exec(line)?.[1];
       if (runningTest && line.startsWith('=== RUN')) goLocations.delete(runningTest);
@@ -337,6 +353,18 @@ export function analyze(input) {
         if (msbuildSummary && findings.has(findingKey({id: r.id, location}))) continue;
       } else if (r.id === 'dotnet-test') {
         location = dotnetTestLocation(lines, i);
+      } else if (r.id === 'jvm-compiler') {
+        const m = mavenError.exec(line) || javacError.exec(line);
+        const k = !m && kotlinError.exec(line);
+        location = m ? {file: m[1], line: Number(m[2]), ...(m[3] ? {column: Number(m[3])} : {})}
+          : {file: k[1], line: Number(k[2] || k[4]), column: Number(k[3] || k[5])};
+        if (mavenSummary && findings.has(findingKey({id: r.id, location}))) continue;
+      } else if (r.id === 'jvm-dependency') {
+        location = null;
+      } else if (r.id === 'jvm-build-failed') {
+        // Only a lead when nothing more specific explains the failure.
+        if ([...findings.values()].some(f => f.id === 'jvm-compiler' || f.id === 'jvm-dependency')) continue;
+        location = null;
       } else if (r.id === 'pytest-failure') {
         // The header spells "file::Class::test" as "Class.test".
         const name = match[2].replace(/::/g, '.');
@@ -363,7 +391,9 @@ export function analyze(input) {
       }
       const detail = r.id === 'docker-build' ? dockerBuildDetails(line, r)
         : r.id === 'rust-compiler' ? rustDetails(lines, i, match[1] || match[5], r)
-        : r.id === 'dotnet-compiler' ? {...r, title: `C# compiler error ${match[4]}`} : r;
+        : r.id === 'dotnet-compiler' ? {...r, title: `C# compiler error ${match[4]}`}
+        : r.id === 'jvm-compiler' && kotlinError.test(line) ? {...r, title: 'Kotlin compilation failed'}
+        : r.id === 'jvm-build-failed' ? {...r, title: line.startsWith('FAILURE') ? 'Gradle build failed' : 'Maven build failed'} : r;
       // GCC and Clang report the same missing include from different translation units.
       const header = cpp && cpp[4].match(/^(?:'([^']+)' file not found|(.+): No such file or directory)$/);
       const key = header ? JSON.stringify([r.id, 'include', header[1] || header[2]]) : findingKey({id:r.id, location});
