@@ -27,6 +27,7 @@ test('groups missing includes across compilers and keeps other diagnostics separ
 test('all supported rule families have executable fixtures',()=>{
  const samples=['npm error ERESOLVE','ERR_PNPM_OUTDATED_LOCKFILE','YN0028: The lockfile would have been modified','npm ci requires lock sync','Missing script: test','Cannot find module x','ModuleNotFoundError: No module named x','ImportError: cannot import name x','error TS1234: x','EADDRINUSE','ENOSPC','OOMKilled','EACCES','Cannot connect to the Docker daemon','exec format error','ERROR [builder 4/6] RUN npm ci','password authentication failed','relation "foo" does not exist','ECONNREFUSED 5432','ENOTFOUND','CERT_HAS_EXPIRED','CONFLICT (content)','FAIL test'];
  samples.push('src/main.cc:5:1: error: expected expression');
+ samples.push('main.go:4:9: undefined: value', '--- FAIL: TestTotal', 'panic: runtime error: index out of range');
  assert.equal(samples.length,rules.length);samples.forEach((s,i)=>assert.ok(analyze(s).findings.some(f=>f.id===rules[i].id),rules[i].id));
 });
 test('unknown logs are not claimed healthy and oversized logs fail',()=>{
@@ -236,4 +237,176 @@ test('install diagnostics suggest read-only checks for each package manager', ()
     assert.equal(finding.automaticFix, false);
   }
   assert.deepEqual(analyze(fixture('install-notes.txt')).findings, []);
+});
+
+test('Go diagnostics link the failing lines, not the package or parent test summaries', () => {
+  const log = readFileSync(resolve('test/fixtures/go-failures.txt'), 'utf8');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.logLine, f.location]), [
+    ['go-build', 2, {file:'./broken.go', line:4, column:9}],
+    ['go-test', 5, {file:'tally_test.go', line:6}],
+    ['go-test', 8, {file:'tally_test.go', line:11}],
+    ['go-panic', 13, {file:'example.invalid/demo/panic/main.go', line:8}],
+  ]);
+  for (const f of report.findings) {
+    assert.equal(f.automaticFix, false);
+    assert.ok(f.steps.length);
+  }
+  const output = cli(['analyze','-','--format','sarif','--fail-on-findings'], log);
+  assert.equal(output.status, 1);
+  const results = JSON.parse(output.stdout).runs[0].results;
+  assert.deepEqual(results.map(r => r.locations[0].physicalLocation.region), [
+    {startLine:4, startColumn:9}, {startLine:6}, {startLine:11}, {startLine:8},
+  ]);
+  assert.doesNotMatch(output.stdout + JSON.stringify(report) + markdown(report), /missingValue|TestEmpty|missing value|got 3/);
+});
+
+test('Go panic selects the application frame of the running goroutine', () => {
+  const log = [
+    'panic: example [recovered, repanicked]',
+    '',
+    'goroutine 18 [running]:',
+    'testing.tRunner.func1()',
+    '\ttesting/testing.go:2128 +0x329',
+    'panic(...)',
+    '\truntime/panic.go:859 +0x125',
+    'example.invalid/demo.TestSample(...)',
+    '\texample.invalid/demo/tally_test.go:6 +0x25',
+    '',
+    'goroutine 1 [chan receive]:',
+    'main.other()',
+    '\tother.go:21 +0x30',
+  ].join('\r\n');
+  const report = analyze(log);
+  assert.deepEqual(report.findings[0].location, {file:'example.invalid/demo/tally_test.go', line:6});
+  assert.equal(report.findings[0].logLine, 1);
+  const [short] = analyze('panic: runtime error: unexpected value\n\ngoroutine 1 [running]:\n\ngoroutine 2 [waiting]:\nmain.other()\n\tother.go:8').findings;
+  assert.equal(short.location, null);
+});
+
+test('Go verbose and repeated diagnostics keep their source without absorbing other failures', () => {
+  const [first, second, third] = analyze([
+    '=== RUN   TestTotal',
+    '    tally_test.go:6: first',
+    '--- FAIL: TestTotal (0.00s)',
+    '--- FAIL: TestTotal',
+    '    tally_test.go:6: second',
+    '--- FAIL: TestNoMessage (0.00s)',
+    'FAIL src/app.test.js',
+  ].join('\n')).findings;
+  assert.equal(first.id, 'go-test');
+  assert.deepEqual(first.location, {file:'tally_test.go', line:6});
+  assert.equal(first.occurrences, 2);
+  assert.equal(second.id, 'go-test');
+  assert.equal(second.location, null);
+  assert.equal(third.id, 'test-failure');
+});
+
+test('Passing Go tests, ordinary messages and other stack formats are not Go failures', () => {
+  const log = readFileSync(resolve('test/fixtures/go-non-failures.txt'), 'utf8');
+  assert.deepEqual(analyze(log).findings, []);
+  const nextPackage = analyze(log + '--- FAIL: TestOK (0.00s)');
+  assert.equal(nextPackage.findings[0].location, null);
+});
+
+test('Verbose subtests associate assertions with their own name across interleaved output', () => {
+  const log = [
+    '=== RUN   TestList/left',
+    '=== PAUSE TestList/left',
+    '=== RUN   TestList/right',
+    '=== CONT  TestList/left',
+    '    list_test.go:6: starting',
+    '    list_test.go:7: first',
+    '=== CONT  TestList/right',
+    '    list_test.go:10: starting',
+    '    list_test.go:11: second',
+    '--- FAIL: TestList (0.00s)',
+    '    --- FAIL: TestList/left (0.00s)',
+    '    --- FAIL: TestList/right (0.00s)',
+  ].join('\n');
+  assert.deepEqual(analyze(log).findings.map(f => f.location.line), [7, 11]);
+});
+
+test('Go build paths with spaces need a directory or package header', () => {
+  for (const file of ['./bad source.go', 'app/a/bad source.go', 'bad source.go']) {
+    const header = file === 'bad source.go' ? '# example.invalid/demo\n' : '';
+    const [finding] = analyze(header + file + ':2:20: undefined: typo').findings;
+    assert.deepEqual(finding.location, {file, line:2, column:20});
+  }
+});
+
+test('Go test chooses the last reported line in normal and verbose output', () => {
+  const details = '    table example_test.go:5: proceed\n    table example_test.go:6: oops';
+  const fail = '--- FAIL: TestCheck (0.00s)';
+  const ordinary = analyze(fail + '\n' + details);
+  const verbose = analyze('=== RUN   TestCheck\n' + details + '\n' + fail);
+  assert.deepEqual(ordinary.findings[0].location, {file:'table example_test.go', line:6});
+  assert.equal(compare(ordinary, verbose).recurring.length, 1);
+});
+
+test('Go stack paths follow the existing path and export rules', () => {
+  const log = 'panic: example\n[signal SIGSEGV]\n\ngoroutine 1 [running]:\nmain.main()\n\tC:/demo folder/main.go:19 +0x55';
+  const report = analyze(log);
+  assert.deepEqual(report.findings[0].location, {file:'[path omitted]', line:19});
+  assert.doesNotMatch(JSON.stringify(report) + markdown(report), /demo folder/);
+});
+
+test('A second panic in a deferred call shares the same Go stack', () => {
+  const log = [
+    'panic: operation failed',
+    '\tpanic: cleanup failed',
+    '',
+    'goroutine 1 [running]:',
+    'main.main.func1()',
+    '\tmain.go:4 +0x25',
+    'panic(...)',
+    '\truntime/panic.go:859 +0x125',
+    'main.main()',
+    '\tmain.go:5 +0x3e',
+  ].join('\n');
+  const {findings} = analyze(log);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].id, 'go-panic');
+  assert.deepEqual(findings[0].location, {file:'main.go', line:4});
+});
+
+test('a build error only suppresses a build summary for the same Go package', () => {
+  const {findings} = analyze([
+    '# example.invalid/first',
+    './main.go:4:8: undefined: value',
+    'FAIL\texample.invalid/other [build failed]',
+    'FAIL\texample.invalid/first [build failed]',
+    'FAIL\texample.invalid/third [setup failed]',
+  ].join('\n'));
+  assert.deepEqual(findings.map(f => [f.id, f.logLine, f.occurrences]), [
+    ['go-build', 2, 1],
+    ['test-failure', 3, 2],
+  ]);
+});
+
+test('Go coverage, benchmark and panic trailers do not repeat a located failure', () => {
+  const summary = 'FAIL\texample.invalid/demo\t0.003s';
+  for (const trailer of ['coverage: [no statements]', 'coverage: 50.0% of statements in ./...', 'exit status 1', 'coverage: [no statements]\nexit status 1']) {
+    const {findings} = analyze(['--- FAIL: TestTotal', '    sum_test.go:3: mismatch', 'FAIL', trailer, summary].join('\n'));
+    assert.deepEqual(findings.map(f => f.id), ['go-test']);
+  }
+  const panic = ['panic: missing value', '', 'goroutine 1 [running]:', 'example.invalid/demo.init.0()', '\tmain.go:2 +0x25'];
+  assert.deepEqual(analyze([...panic, summary].join('\n')).findings.map(f => f.id), ['go-panic']);
+  // A TestMain that exits without running tests has no more specific finding.
+  assert.deepEqual(analyze(['exit status 1', summary].join('\n')).findings.map(f => f.id), ['test-failure']);
+});
+
+test('Go external tests distinguish the tested package from a real _test suffix', () => {
+  const {findings} = analyze([
+    '# demo/one_test [demo/one.test]',
+    'one/suite_test.go:3:42: undefined: x',
+    '# demo/two_test [demo/two_test.test]',
+    'two_test/suite_test.go:3:42: undefined: y',
+    'FAIL\tdemo/one [build failed]',
+    'FAIL\tdemo/two_test [build failed]',
+    'FAIL\tdemo/two [build failed]',
+  ].join('\n'));
+  assert.deepEqual(findings.map(f => [f.id, f.logLine]), [
+    ['go-build', 2], ['go-build', 4], ['test-failure', 7],
+  ]);
 });

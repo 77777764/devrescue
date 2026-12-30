@@ -17,7 +17,8 @@ DevRescue is a deterministic troubleshooting toolkit. Signatures provide evidenc
 
 ## Enforced bounds and export changes
 
-- The root's 20 rules reject NUL, ZIP signatures, invalid UTF-8, more than 60,000 lines or more than 16,384 UTF-16 units on one line. CRLF and CR are normalized. The first 200 groups are retained. A scan may miss later evidence.
+- The root CLI rejects NUL, ZIP signatures, invalid UTF-8, more than 60,000 lines or more than 16,384 UTF-16 units on one line. CRLF and CR are normalized. The first 200 groups are retained. A scan may miss later evidence.
+- Go signatures are limited to the root CLI and Action. Go prints test messages and errors alike, so the last reported source line is a clue and can point to a log call. A panic needs a running goroutine or a Go runtime error header. The first frame outside Go runtime and testing helpers can still point to a dependency. Test names and panic messages stay out of the report.
 - The browser and companion CLI use 21 rules. They reject non-text and logs above 2 MiB. They mark results as partial at truncation of lines, line length or groups using the same numerical limits. Evidence in the local view uses up to three samples per finding with 300 units of text each. The log preview shows at most 65,536 units. Source files accept 256 KiB. Context lines are clipped to 500 units. Redaction can miss unfamiliar formats.
 - Reports omit raw lines. Root JSON retains an empty sanitizedLog string. Web JSON uses a null generatedAt and report-local IDs, with line references instead of excerpts. Comparisons still use internal grouping keys. Paths, file locations and metadata can be sensitive.
 - Doctor considers at most 500 source files through depth 5, skips source files over 256 KiB and rejects more than 20,000 directory entries or oversized configuration files. Manifest nesting is capped at 64. Use paths without parent segments or links. The backup is local and may contain private data.
