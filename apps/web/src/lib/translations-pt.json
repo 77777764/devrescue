@@ -25,6 +25,7 @@
   "Load sample…": "Carregar exemplo…",
   "Upload": "Enviar arquivo",
   "Paste build, runtime, CI, or terminal output here…": "Cole aqui a saída de compilação, execução, CI ou terminal…",
+  "Paste or drop build, runtime, CI, or terminal output here…": "Cole ou solte aqui a saída de compilação, execução, CI ou terminal…",
   "Clear": "Limpar",
   "chars": "caracteres",
   "Paste a log or load a sample to see findings.": "Cole um log ou carregue um exemplo para ver os resultados.",
