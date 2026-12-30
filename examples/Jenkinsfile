@@ -1,0 +1,36 @@
+// Jenkins example: run DevRescue on a captured CI log.
+// Copy this file to the repository root as `Jenkinsfile` (declarative pipeline).
+//
+// Token-free and zero-install: the root CLI has no runtime dependencies,
+// so there is no download or install step below. This assumes this
+// repository's `bin/devrescue.js` (and `src/`) are present in the checkout.
+// DevRescue only prints suggestions for review; it never executes them.
+//
+// The `docker` agent needs the Docker Pipeline plugin. On an agent that
+// already has Node.js 22 on its PATH, use `agent any` instead.
+
+pipeline {
+  agent {
+    docker { image 'node:22' }
+  }
+  stages {
+    stage('Capture log') {
+      steps {
+        // 1. Capture your build or test output as `ci.log`, for example:
+        //    sh 'npm test >ci.log 2>&1'
+        // The copy below keeps this example runnable as-is, fully offline:
+        sh 'cp examples/build.log ci.log'
+      }
+    }
+  }
+  post {
+    always {
+      // 2. Analyze the captured log, even if an earlier stage failed.
+      //    Diagnostic sidecar: analyze exits 0 on findings, so they alone do
+      //    not fail the build. Add --fail-on-findings to fail it on findings.
+      //    Only sanitized Markdown is archived; the raw log is not.
+      sh 'node bin/devrescue.js analyze ci.log --markdown > devrescue-report.md'
+      archiveArtifacts artifacts: 'devrescue-report.md', allowEmptyArchive: true
+    }
+  }
+}
