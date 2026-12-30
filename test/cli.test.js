@@ -89,10 +89,14 @@ test('--output writes the report it would print, creating parent directories', t
     assert.equal(readFileSync(file, 'utf8'), cli(['analyze', '-', ...format], log).stdout);
   }
   const old = join(dir, 'old.md');
-  writeFileSync(old, 'x'.repeat(100000));
-  const rerun = cli(['analyze', '-', '--output', old, '--fail-on-findings'], log);
-  assert.equal(rerun.status, 1, rerun.stderr); // still a threshold failure after writing
-  assert.equal(readFileSync(old, 'utf8'), cli(['analyze', '-'], log).stdout);
+  writeFileSync(old, 'existing report');
+  assert.equal(cli(['analyze', '-', '--output', old], log).status, 2);
+  assert.equal(readFileSync(old, 'utf8'), 'existing report');
+
+  const threshold = join(dir, 'threshold.md');
+  const run = cli(['analyze', '-', '--output', threshold, '--fail-on-findings'], log);
+  assert.equal(run.status, 1, run.stderr);
+  assert.equal(readFileSync(threshold, 'utf8'), cli(['analyze', '-'], log).stdout);
 });
 
 test('--output refuses links, the input log and unsafe paths without writing', t => {

@@ -21,7 +21,7 @@ Pipe a log straight in, no temp file needed:
   npm test 2>&1 | devrescue
   npm test 2>&1 | devrescue analyze --stdin
 With no log file, analyze reads piped stdin; '-' and --stdin say so explicitly.
---output writes the report as UTF-8 to a file instead of stdout, creating missing parent directories.
+--output writes the report as UTF-8 to a new file instead of stdout, creating missing parent directories.
 
 UTF-8 text only. 2 MiB, 60,000 lines, 16,384 UTF-16 units per line, 200 findings. Exit 0 success, 1 threshold, 2 invalid input or operation.
 Compare reads original logs. Omitted paths are matched privately.
@@ -89,7 +89,7 @@ try {
       else {
         // input() has already required GITHUB_WORKSPACE when running as the Action.
         const workspace = process.env.DEVRESCUE_ACTION_PATH ? process.env.GITHUB_WORKSPACE : null;
-        await writeReport(values.output, stripAnsi(output) + '\n', workspace, file === '-' ? null : file);
+        await writeReport(values.output, stripAnsi(output) + '\n', workspace);
         console.error(`DevRescue: report written to ${values.output}`);
       }
       if(process.env.GITHUB_STEP_SUMMARY)await appendSummary(process.env.GITHUB_STEP_SUMMARY,markdown(report)+'\n');
