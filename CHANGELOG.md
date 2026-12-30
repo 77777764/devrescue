@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Report Rust compiler errors at rustc's `-->` location, including `--error-format=short`, with the error code or denied Clippy lint in the title and an `--explain` step, and Rust panics at the reported file and line. Duplicates at one location are grouped (#9).
 - Report each pytest failure from the short test summary, located at the last traceback frame of its FAILURES section (default and `--tb=short`), without duplicating it as a generic test failure (#11).
 
 ## 0.1.0
