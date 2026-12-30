@@ -1,7 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {resolve} from 'node:path';
+import {existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join, resolve} from 'node:path';
 import {analyze, limitReport, markdown} from '../src/engine.js';
 
 function cli(args, input, env = {}) {
@@ -73,4 +75,65 @@ test('--stdin rejects a log file and duplicate flags; help documents piping', ()
   assert.match(help.stdout, /analyze \[log\|-\] \[--stdin\]/);
   assert.match(help.stdout, /npm test 2>&1 \| devrescue/);
   assert.equal(cli([], '').stdout, help.stdout);
+});
+
+test('--output writes the report it would print, creating parent directories', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'devrescue-output-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  for (const format of [[], ['--json'], ['--format', 'sarif']]) {
+    const file = join(dir, 'nested', format.join('') || 'markdown', 'report');
+    const run = cli(['analyze', '-', ...format, '--output', file], log);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stdout, '');
+    assert.equal(run.stderr, `DevRescue: report written to ${file}\n`);
+    assert.equal(readFileSync(file, 'utf8'), cli(['analyze', '-', ...format], log).stdout);
+  }
+  const old = join(dir, 'old.md');
+  writeFileSync(old, 'x'.repeat(100000));
+  const rerun = cli(['analyze', '-', '--output', old, '--fail-on-findings'], log);
+  assert.equal(rerun.status, 1, rerun.stderr); // still a threshold failure after writing
+  assert.equal(readFileSync(old, 'utf8'), cli(['analyze', '-'], log).stdout);
+});
+
+test('--output refuses links, the input log and unsafe paths without writing', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'devrescue-output-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const kept = join(dir, 'kept.md'), source = join(dir, 'build.log');
+  writeFileSync(kept, 'kept\n');
+  writeFileSync(source, log);
+  linkSync(kept, join(dir, 'hard.md'));
+  const bad = [
+    [source, '--output', source], ['-', '--output', join(dir, 'hard.md')],
+    ['-', '--output', `${dir}/new/`], ['-', '--output', `${dir}/new/../up.md`], ['-', '--output='],
+    ['-', '--output'], ['-', '--output', join(dir, 'a.md'), '--output', join(dir, 'b.md')],
+  ];
+  if (process.platform !== 'win32') { // symlink privileges vary on Windows
+    symlinkSync(kept, join(dir, 'link.md'));
+    symlinkSync(dir, join(dir, 'link'));
+    bad.push(['-', '--output', join(dir, 'link.md')], ['-', '--output', join(dir, 'link', 'new', 'report.md')]);
+  }
+  for (const args of bad) {
+    const run = cli(['analyze', ...args], log);
+    assert.equal(run.status, 2, args.join(' '));
+    assert.equal(run.stdout, '', args.join(' '));
+  }
+  assert.equal(readFileSync(kept, 'utf8'), 'kept\n');
+  assert.equal(readFileSync(source, 'utf8'), log);
+  for (const name of ['new', 'up.md', 'a.md', 'b.md']) assert.ok(!existsSync(join(dir, name)), name);
+});
+
+test('the Action keeps --output inside GITHUB_WORKSPACE', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'devrescue-output-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const workspace = join(dir, 'workspace');
+  mkdirSync(workspace);
+  writeFileSync(join(workspace, 'build.log'), log);
+  const env = {DEVRESCUE_ACTION_PATH: process.cwd(), GITHUB_WORKSPACE: workspace};
+  const run = cli(['analyze', 'build.log', '--output', 'reports/devrescue.md'], undefined, env);
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(readFileSync(join(workspace, 'reports', 'devrescue.md'), 'utf8'), /Port is already occupied/);
+  for (const output of ['../outside.md', join(dir, 'outside.md'), 'build.log'])
+    assert.equal(cli(['analyze', 'build.log', '--output', output], undefined, env).status, 2, output);
+  assert.ok(!existsSync(join(dir, 'outside.md')));
+  assert.equal(readFileSync(join(workspace, 'build.log'), 'utf8'), log);
 });

@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { lstat, open } from 'node:fs/promises';
+import { lstat, mkdir, open } from 'node:fs/promises';
 import path from 'node:path';
 
 export async function checkedPath(file, workspace, allowMissing = false) {
@@ -19,7 +19,7 @@ export async function checkedPath(file, workspace, allowMissing = false) {
     try {
       if ((await lstat(p)).isSymbolicLink()) throw new Error('Symlink paths are not supported.');
     } catch (error) {
-      if (!(allowMissing && p === target && error.code === 'ENOENT')) throw error;
+      if (!(allowMissing && error.code === 'ENOENT')) throw error;
     }
   }
   return target;
@@ -57,5 +57,23 @@ export async function appendSummary(file, text) {
     const stat = await handle.stat();
     if (!stat.isFile() || stat.nlink !== 1) throw new Error('Invalid summary file.');
     await handle.appendFile(text);
+  } finally { await handle.close(); }
+}
+
+export async function writeReport(file, text, workspace, log) {
+  if (/[\\/]$/.test(file)) throw new Error('Expected a file path.');
+  const target = await checkedPath(file, workspace, true);
+  await mkdir(path.dirname(target), {recursive: true});
+  await checkedPath(file, workspace, true); // no link appeared while the parents were created
+  const handle = await open(target, constants.O_WRONLY | constants.O_CREAT | noFollow, 0o600);
+  try {
+    const stat = await handle.stat({bigint: true});
+    if (!stat.isFile() || stat.nlink !== 1n) throw new Error('Invalid output file.');
+    if (log) {
+      const source = await lstat(path.resolve(workspace || '.', log), {bigint: true});
+      if (source.dev === stat.dev && source.ino === stat.ino) throw new Error('Output would replace the log.');
+    }
+    await handle.truncate(0); // only after the checks, so a refused file keeps its contents
+    await handle.writeFile(text);
   } finally { await handle.close(); }
 }
