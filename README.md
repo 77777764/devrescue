@@ -60,6 +60,7 @@ From the repository root, with Node.js 22+:
 node bin/devrescue.js analyze examples/build.log --markdown
 node bin/devrescue.js analyze examples/build.log --json
 node bin/devrescue.js analyze examples/build.log --format sarif > findings.sarif
+node bin/devrescue.js analyze examples/build.log --format junit > junit.xml
 node bin/devrescue.js analyze examples/build.log --json --output reports/devrescue.json # UTF-8 file, no shell redirection
 node bin/devrescue.js analyze examples/build.log --top 3
 node bin/devrescue.js analyze examples/build.log --no-color # also honoured via NO_COLOR / non-TTY stdout
@@ -68,7 +69,7 @@ npm test 2>&1 | node bin/devrescue.js analyze --stdin # explicit; '-' or no file
 node bin/devrescue.js doctor .
 ```
 
-The root CLI can write a local SARIF 2.1.0 report to stdout. Each grouped finding
+The root CLI can write a local SARIF 2.1.0 report (`--format sarif`) or JUnit XML (`--format junit`) to stdout or `--output <file>`. Each grouped finding
 includes its occurrence count and first log line. Only supported relative source
 paths with a valid line become code locations. Some viewers hide findings without
 locations. Review paths before sharing. Nothing is uploaded. You can combine this

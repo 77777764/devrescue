@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {analyze,sanitize,compare,markdown,MAX_BYTES,rules} from '../src/engine.js';
+import {analyze,sanitize,compare,markdown,junit,MAX_BYTES,rules} from '../src/engine.js';
 test('deduplicates exact compiler locations, keeps independent locations',()=>{
  const r=analyze('src/api.ts(45,7): error TS2322: mismatch\nsrc/api.ts(45,7): error TS2322: mismatch\nsrc/api.ts:46:2 error TS2322: mismatch');
  assert.equal(r.findings.length,2);assert.equal(r.findings[0].occurrences,2);assert.deepEqual(r.findings[0].location,{file:'src/api.ts',line:45,column:7});
@@ -682,4 +682,96 @@ test('.NET patterns stay linear on long lines', () => {
   analyze('a('.repeat(8000));
   analyze('  Failed x' + ' [1'.repeat(5000));
   assert.ok(performance.now() - start < 2000);
+});
+
+test('JUnit XML groups findings into testcases with redacted failure details', () => {
+  const line = 'src/api.ts(45,7): error TS2322: private-sentinel';
+  const log = [line, line, 'src/api.ts:46:2 error TS2322: other', 'ENOSPC'].join('\n');
+  const result = cli(['analyze', '-', '--format', 'junit', '--fail-on-findings'], log);
+  assert.equal(result.status, 1);
+  assert.equal(result.stderr, '');
+  assert.doesNotMatch(result.stdout, /private-sentinel/);
+  assert.ok(result.stdout.startsWith('<?xml version="1.0" encoding="UTF-8"?>\n'));
+  assert.match(result.stdout, /<testsuites name="DevRescue" tests="3" failures="3">/);
+  assert.match(result.stdout, /<testsuite name="DevRescue" tests="3" failures="3">/);
+  assert.equal((result.stdout.match(/<testcase\b/g) || []).length, 3);
+  assert.equal((result.stdout.match(/<failure\b/g) || []).length, 3);
+  assert.match(result.stdout, /classname="build"[^>]*file="src\/api\.ts"/);
+  assert.match(result.stdout, /2 occurrence\(s\)/);
+  assert.match(result.stdout, /type="typescript"/);
+  const diskCase = (result.stdout.match(/<testcase\b[\s\S]*?<\/testcase>/g) || []).find(block => block.includes('type="disk"'));
+  assert.ok(diskCase);
+  assert.doesNotMatch(diskCase, /\bfile="/);
+  assert.equal(cli(['analyze', '-', '--format=junit'], log).stdout, result.stdout);
+});
+
+test('JUnit XML escapes special XML characters, strips control characters and omits unsafe paths', () => {
+  const files = ['src\\api.ts', '../outside.ts', '/home/private.ts', 'src/[private].ts'];
+  const log = files.map(file => file + ':5:1 error TS2322: x').join('\n');
+  const result = cli(['analyze', '-', '--format', 'junit'], log);
+  assert.equal(result.status, 0);
+  assert.doesNotMatch(result.stdout, /private|outside/);
+  const cases = result.stdout.match(/<testcase\b[^>]*>/g) || [];
+  assert.equal(cases.length, 4);
+  assert.match(cases[0], /file="src\/api\.ts"/);
+  assert.ok(cases.slice(1).every(tag => !/\bfile="/.test(tag)));
+
+  const xml = junit({
+    findings: [{
+      id: 'custom&<id>',
+      category: 'cat&"1"',
+      title: 'Title <a&b> "q" \'s\'\x00\x07\x1f',
+      cause: 'Cause <tag> & "quote" \'apos\'\x0b\x0c',
+      evidence: 'ev & <1>\x08',
+      logLine: 3,
+      occurrences: 2,
+      steps: ['Step <1> & "2"'],
+      location: {file: 'src/a&b.ts', line: 9},
+    }],
+  });
+  assert.doesNotMatch(xml, /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/);
+  assert.ok(xml.includes('&amp;&lt;id&gt;'));
+  assert.ok(xml.includes('classname="cat&amp;&quot;1&quot;"'));
+  assert.ok(xml.includes('Title &lt;a&amp;b&gt; &quot;q&quot; &apos;s&apos;'));
+  assert.ok(xml.includes('Cause &lt;tag&gt; &amp; &quot;quote&quot; &apos;apos&apos;'));
+  assert.ok(xml.includes('- Step &lt;1&gt; &amp; &quot;2&quot;'));
+  assert.doesNotMatch(xml, /\bfile="/);
+  const failureInner = xml.match(/<failure\b[^>]*>([\s\S]*?)<\/failure>/)?.[1];
+  assert.ok(failureInner);
+  assert.ok(!failureInner.includes('<'));
+  assert.doesNotMatch(failureInner, /&(?!(?:amp|lt|gt|quot|apos);)/);
+});
+
+test('JUnit XML supports empty input, --top, --output, summaries and rejects conflicting formats', t => {
+  const empty = cli(['analyze', '--format', 'junit', '--fail-on-findings'], '');
+  assert.equal(empty.status, 0);
+  assert.match(empty.stdout, /<testsuites name="DevRescue" tests="0" failures="0">/);
+  assert.match(empty.stdout, /<testsuite name="DevRescue" tests="0" failures="0"\/>/);
+
+  const top = cli(['analyze', '-', '--top', '1', '--format', 'junit'], 'EADDRINUSE\nENOSPC\n');
+  assert.equal(top.status, 0);
+  assert.match(top.stdout, /<testsuites name="DevRescue" tests="1" failures="1">/);
+  assert.match(top.stdout, /<system-out>1 more grouped finding\(s\) hidden by --top\. Run without --top to see all\.<\/system-out>/);
+
+  const dir = mkdtempSync(join(tmpdir(), 'devrescue-junit-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const out = join(dir, 'nested', 'junit.xml');
+  const summary = join(dir, 'summary.md');
+  writeFileSync(summary, '');
+  const run = cli(['analyze', 'examples/build.log', '--format', 'junit', '--output', out], undefined, {GITHUB_STEP_SUMMARY: summary});
+  assert.equal(run.status, 0);
+  assert.equal(run.stdout, '');
+  assert.equal(readFileSync(out, 'utf8'), cli(['analyze', 'examples/build.log', '--format', 'junit']).stdout);
+  assert.match(readFileSync(summary, 'utf8'), /^# DevRescue report/);
+
+  for (const flags of [
+    ['--format=junit', '--format', 'junit'],
+    ['--format', 'junit', '--markdown'],
+    ['--json', '--format=junit'],
+    ['--format', 'xml'],
+  ]) {
+    const invalid = cli(['analyze', '-', ...flags], 'ENOSPC');
+    assert.equal(invalid.status, 2);
+    assert.equal(invalid.stdout, '');
+  }
 });

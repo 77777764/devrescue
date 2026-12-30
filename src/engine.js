@@ -439,3 +439,46 @@ export function sarif(report) {
   });
   return {version: '2.1.0', runs: [{tool: {driver}, results}]};
 }
+
+function xmlEscape(value) {
+  return String(value)
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function junitFile(location) {
+  if (!location) return null;
+  const safe = exportPath(location.file);
+  if (safe === omittedPath || /^[\\/]/.test(safe) ||
+      !Number.isSafeInteger(location.line) || location.line < 1) return null;
+  const parts = safe.split(/[\\/]/).filter(part => part && part !== '.');
+  return parts.length ? parts.join('/') : null;
+}
+
+export function junit(report) {
+  const count = report.findings.length;
+  const cases = report.findings.map(f => {
+    const file = junitFile(f.location);
+    const locLabel = file ? `${file}:${f.location.line}` : null;
+    const name = locLabel ? `${f.title} (${locLabel})` : `${f.title} (${f.evidence})`;
+    const fileAttr = file ? ` file="${xmlEscape(file)}"` : '';
+    const header = `${locLabel ? `${locLabel} · ` : ''}Log line ${f.logLine} · ${f.occurrences} occurrence(s)`;
+    const detail = [header, f.cause, ...f.steps.map(s => `- ${s}`)].join('\n');
+    return [
+      `    <testcase classname="${xmlEscape(f.category)}" name="${xmlEscape(name)}"${fileAttr}>`,
+      `      <failure type="${xmlEscape(f.id)}" message="${xmlEscape(`${f.title} (${f.evidence})`)}">${xmlEscape(detail)}</failure>`,
+      '    </testcase>',
+    ].join('\n');
+  });
+  if (report.hiddenFindings) {
+    cases.push(`    <system-out>${xmlEscape(`${report.hiddenFindings} more grouped finding(s) hidden by --top. Run without --top to see all.`)}</system-out>`);
+  }
+  const body = cases.length
+    ? `  <testsuite name="DevRescue" tests="${count}" failures="${count}">\n${cases.join('\n')}\n  </testsuite>`
+    : `  <testsuite name="DevRescue" tests="0" failures="0"/>`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<testsuites name="DevRescue" tests="${count}" failures="${count}">\n${body}\n</testsuites>`;
+}
