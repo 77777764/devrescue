@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- TypeScript findings name the tsc code, for example `TypeScript error TS2322`, and lead with a hint for common codes (TS2307, TS2304, TS2552, TS2322, TS2345, TS2339, TS2531, TS2532, TS18047, TS18048, TS7006). A TS2307 line is no longer also reported as `js-module` (#8).
 - Report each pytest failure from the short test summary, located at the last traceback frame of its FAILURES section (default and `--tb=short`), without duplicating it as a generic test failure (#11).
 
 ## 0.1.0

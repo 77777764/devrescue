@@ -24,6 +24,7 @@ const pytestFailed = /^FAILED\s+((?:[A-Za-z]:)?[^\s:][^:]*\.py)::(.+?)(?: - .*)?
 const pytestHeader = /^_{3,} (\S(?:.*\S)?) _{3,}$/;
 const pytestFrame = /^((?:[A-Za-z]:)?[^\s:][^:]*\.py):([1-9]\d{0,8}): ?(?:in \S+|[A-Za-z_][\w.]*)?[ \t]*$/;
 const goFrame = /^[ \t]+((?:[A-Za-z]:)?[^\s:][^:]*\.go):([1-9]\d{0,8})(?: \+0x[\da-f]+)?$/;
+const typescriptError = /error (TS\d{1,5}):/;
 export const rules = [
   rule('npm-peer', /\bERESOLVE\b|unable to resolve dependency tree/i, 'Dependency versions conflict', 'The package manager could not satisfy the dependency graph. Inspect peer ranges before changing versions.', ['npm --version', 'npm ls --all', 'git diff -- package.json package-lock.json'], 'dependencies'),
   rule('pnpm-lock', /\bERR_PNPM_OUTDATED_LOCKFILE\b/, 'pnpm lockfile is out of date', 'A frozen install requires pnpm-lock.yaml to match the workspace manifests.', ['pnpm --version', 'git diff -- package.json pnpm-lock.yaml'], 'dependencies'),
@@ -33,7 +34,7 @@ export const rules = [
   rule('js-module', /Cannot find module|ERR_MODULE_NOT_FOUND|Module not found.{0,512}(?:resolve|find)/i, 'Module cannot be resolved', 'A dependency, path, filename case or build output may be missing.', ['Check the exact import and filename case.', 'Restore dependencies using the committed lockfile and correct package manager.'], 'dependencies'),
   rule('python-module', /ModuleNotFoundError: No module named/i, 'Python module is unavailable', 'The active interpreter cannot import this module. Import names can differ from distribution names.', ['python -m pip --version', 'Activate the project virtual environment, then install its declared requirements.'], 'dependencies'),
   rule('python-import', /ImportError: cannot import name/i, 'Python import is incompatible', 'Possible circular import, renamed symbol or incompatible installed version.', ['Inspect the importing file and installed version.', 'Compare declared requirements with the environment.'], 'dependencies'),
-  rule('typescript', /error TS\d+:/, 'TypeScript compilation failed', 'The compiler diagnostic identifies the constraint that failed.', ['npx tsc --noEmit', 'Use the diagnostic and source location to update the type or implementation; rerun tests.'], 'build'),
+  rule('typescript', typescriptError, 'TypeScript compilation failed', 'The compiler diagnostic identifies the constraint that failed.', ['npx tsc --noEmit', 'Use the diagnostic and source location to update the type or implementation; rerun tests.'], 'build'),
   rule('port', /EADDRINUSE|address already in use/i, 'Port is already occupied', 'Another process is listening on the requested address.', ['Find the port owner using your OS process tools.', 'Stop the known process or choose an unused port; do not kill arbitrary processes.']),
   rule('disk', /ENOSPC|no space left on device/i, 'Disk space or watcher limit exhausted', 'ENOSPC can mean disk capacity, inodes, or a file watcher quota.', ['df -h', 'df -i', 'Check watcher limits and generated files before deleting anything.']),
   rule('memory', /heap out of memory|JavaScript heap out of memory|OOMKilled|out of memory|exit code:?\s*137/i, 'Process exceeded available memory', 'Memory pressure or an OOM kill may have terminated the process.', ['Inspect runner/container memory limits and peak usage.', 'Reduce build concurrency before increasing the memory limit.']),
@@ -109,6 +110,20 @@ function dockerBuildDetails(line, base) {
     };
   }
   return {title: base.title, cause: base.cause, steps: base.steps};
+}
+// Hints for frequent tsc codes. Other codes keep the rule's generic steps.
+const typescriptHints = new Map([
+  ['TS2307', 'Check the import path and filename case, install the package, or add its @types package.'],
+  ['TS2304 TS2552', 'Import or declare the name, or add its library to compilerOptions.lib or types.'],
+  ['TS2322 TS2345', 'Compare the value with the declared type at the reported location, then change the value or the declaration, or add a type check.'],
+  ['TS2339', 'Check the property name and the declared type of the object; narrow a union type before reading the property.'],
+  ['TS2531 TS2532 TS18047 TS18048', 'Handle null or undefined before use, for example with a check or optional chaining.'],
+  ['TS7006', 'Annotate the parameter type.'],
+].flatMap(([codes, hint]) => codes.split(' ').map((code) => [code, hint])));
+function typescriptDetails(line, base) {
+  const code = typescriptError.exec(line)[1];
+  const hint = typescriptHints.get(code);
+  return {title: `TypeScript error ${code}`, cause: base.cause, steps: hint ? [hint, ...base.steps] : base.steps};
 }
 function goTestLocation(line) {
   const m = /^[ \t]+((?:[A-Za-z]:)?[^\s:][^:\t]*\.go):([1-9]\d{0,8}):(?:\s|$)/.exec(line);
@@ -249,6 +264,9 @@ export function analyze(input) {
         location = goPanicLocation(lines, i);
         if (location === undefined) continue;
         goRuntimeFailure = r.id;
+      } else if (r.id === 'js-module') {
+        // TS2307 says "Cannot find module" too; the typescript finding covers it.
+        if (typescriptError.test(line)) continue;
       } else if (r.id === 'pytest-failure') {
         // The header spells "file::Class::test" as "Class.test".
         const name = match[2].replace(/::/g, '.');
@@ -270,7 +288,8 @@ export function analyze(input) {
           if (repeated) continue;
         }
       }
-      const detail = r.id === 'docker-build' ? dockerBuildDetails(line, r) : r;
+      const detail = r.id === 'docker-build' ? dockerBuildDetails(line, r)
+        : r.id === 'typescript' ? typescriptDetails(line, r) : r;
       // GCC and Clang report the same missing include from different translation units.
       const header = cpp && cpp[4].match(/^(?:'([^']+)' file not found|(.+): No such file or directory)$/);
       const key = header ? JSON.stringify([r.id, 'include', header[1] || header[2]]) : findingKey({id:r.id, location});

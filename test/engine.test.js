@@ -506,3 +506,41 @@ test('pytest matches repeated test names by module, regardless of summary order'
     [{file: 'src/parser.py', line: 17}, 1],
   ]);
 });
+
+test('TypeScript findings name the code and lead with a hint for common codes', () => {
+  const log = [
+    "src/api.ts(45,7): error TS2322: Type 'string' is not assignable to type 'number'.",
+    "src/api.ts(45,7): error TS2322: Type 'string' is not assignable to type 'number'.",
+    "src/load.ts:3:22 - error TS2307: Cannot find module './missing' or its corresponding type declarations.",
+    '',
+    "3 import { load } from './missing';",
+    '                       ~~~~~~~~~~~',
+    "src/user.ts(9,15): error TS18048: 'user' is possibly 'undefined'.",
+    "src/legacy.ts(2,10): error TS1005: ';' expected.",
+    '',
+    'Found 5 errors in 4 files.',
+    '',
+    'Errors  Files',
+    '     2  src/api.ts:45',
+    '     1  src/load.ts:3',
+  ].join('\n');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.title, f.location, f.occurrences]), [
+    ['typescript', 'TypeScript error TS2322', {file:'src/api.ts', line:45, column:7}, 2],
+    ['typescript', 'TypeScript error TS2307', {file:'src/load.ts', line:3, column:22}, 1],
+    ['typescript', 'TypeScript error TS18048', {file:'src/user.ts', line:9, column:15}, 1],
+    ['typescript', 'TypeScript error TS1005', {file:'src/legacy.ts', line:2, column:10}, 1],
+  ]);
+  const generic = rules.find(r => r.id === 'typescript').steps;
+  assert.match(report.findings[0].steps[0], /declared type/);
+  assert.match(report.findings[1].steps[0], /@types/);
+  assert.match(report.findings[2].steps[0], /optional chaining/);
+  assert.deepEqual(report.findings[3].steps, generic);
+  for (const f of report.findings.slice(0, 3)) assert.deepEqual(f.steps.slice(1), generic);
+  assert.doesNotMatch(JSON.stringify(report) + markdown(report), /Type 'string'|\.\/missing|'user'|';' expected/);
+});
+
+test('a TS2307 line is one TypeScript finding, while other unresolved modules stay js-module', () => {
+  assert.deepEqual(analyze("src/a.ts(1,20): error TS2307: Cannot find module 'x'.").findings.map(f => f.id), ['typescript']);
+  assert.deepEqual(analyze("Error: Cannot find module 'x'\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1145:15)").findings.map(f => f.id), ['js-module']);
+});
