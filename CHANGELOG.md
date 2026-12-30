@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Extract and group Terraform (`plan` / `apply` / `validate`) box-drawing and plain `Error:` diagnostic blocks by `.tf` file and line without leaking block details (#27).
+- Report Rust compiler errors at rustc's `-->` location, including `--error-format=short`, with the error code or denied Clippy lint in the title and an `--explain` step, and Rust panics at the reported file and line. Duplicates at one location are grouped (#9).
 - Report each pytest failure from the short test summary, located at the last traceback frame of its FAILURES section (default and `--tb=short`), without duplicating it as a generic test failure (#11).
 - Add `analyze --output <file>` to write the report as UTF-8 to a file, creating missing parent directories, instead of relying on shell redirection. It refuses links, hard-linked files, the input log and, in the Action, paths outside `GITHUB_WORKSPACE` (#14).
 

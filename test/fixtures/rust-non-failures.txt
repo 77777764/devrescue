@@ -1,0 +1,28 @@
+   Compiling demo v0.1.0 (/home/runner/work/demo/demo)
+warning: unused variable: `scratch`
+ --> src/main.rs:7:9
+  |
+7 |     let scratch = 1;
+  |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_scratch`
+  |
+  = note: `#[warn(unused_variables)]` on by default
+
+warning: this `if` has identical blocks
+ --> src/flags.rs:9:5
+  |
+  = help: for further information visit https://rust-lang.github.io/rust-clippy/master/index.html#if_same_then_else
+  = note: `#[warn(clippy::if_same_then_else)]` on by default
+
+warning: `demo` (bin "demo") generated 2 warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.42s
+     Running unittests src/lib.rs (target/debug/deps/demo-1a2b3c4d5e6f7a8b)
+
+running 2 tests
+test tests::panics_on_empty - should panic ... ok
+test tests::reports_thread_name ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
++ grep -q "thread 'main' panicked at src/parse.rs:27:9:" expected.txt
+F401 [*] `os` imported but unused
+ --> src/app.py:1:8

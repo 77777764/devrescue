@@ -28,6 +28,7 @@ test('all supported rule families have executable fixtures',()=>{
  const samples=['npm error ERESOLVE','ERR_PNPM_OUTDATED_LOCKFILE','YN0028: The lockfile would have been modified','npm ci requires lock sync','Missing script: test','Cannot find module x','ModuleNotFoundError: No module named x','ImportError: cannot import name x','error TS1234: x','EADDRINUSE','ENOSPC','OOMKilled','EACCES','Cannot connect to the Docker daemon','exec format error','ERROR [builder 4/6] RUN npm ci','password authentication failed','relation "foo" does not exist','ECONNREFUSED 5432','ENOTFOUND','CERT_HAS_EXPIRED','CONFLICT (content)','FAILED tests/test_x.py::test_y - assert 1 == 2','FAIL test'];
  samples.push('src/main.cc:5:1: error: expected expression');
  samples.push('main.go:4:9: undefined: value', '--- FAIL: TestTotal', 'panic: runtime error: index out of range', '│ Error: Missing required argument');
+ samples.push('error[E0308]: mismatched types\n --> src/main.rs:4:18', "thread 'main' panicked at src/main.rs:2:5:");
  assert.equal(samples.length,rules.length);samples.forEach((s,i)=>assert.ok(analyze(s).findings.some(f=>f.id===rules[i].id),rules[i].id));
 });
 test('unknown logs are not claimed healthy and oversized logs fail',()=>{
@@ -304,9 +305,10 @@ test('Go verbose and repeated diagnostics keep their source without absorbing ot
 
 test('Passing Go tests, ordinary messages and other stack formats are not Go failures', () => {
   const log = readFileSync(resolve('test/fixtures/go-non-failures.txt'), 'utf8');
-  assert.deepEqual(analyze(log).findings, []);
+  // The Rust panic line is another stack format: a Rust finding, not a Go one.
+  assert.deepEqual(analyze(log).findings.map(f => f.id), ['rust-panic']);
   const nextPackage = analyze(log + '--- FAIL: TestOK (0.00s)');
-  assert.equal(nextPackage.findings[0].location, null);
+  assert.equal(nextPackage.findings.find(f => f.id === 'go-test').location, null);
 });
 
 test('Verbose subtests associate assertions with their own name across interleaved output', () => {
@@ -543,6 +545,51 @@ test('Terraform warnings, valid plans and unrelated Error lines report nothing',
   assert.deepEqual(report.findings, []);
 });
 
+test('rustc errors, Clippy lints and panics are located at the reported file and line', () => {
+  const log = readFileSync(resolve('test/fixtures/rust-failures.txt'), 'utf8');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.title, f.location, f.occurrences]), [
+    ['rust-compiler', 'Rust compiler error E0308', {file:'src/main.rs', line:4, column:18}, 1],
+    ['rust-compiler', 'Rust compiler error E0425', {file:'src/lib.rs', line:12, column:5}, 2],
+    ['rust-compiler', 'Clippy lint bool_comparison denied', {file:'src/flags.rs', line:3, column:8}, 1],
+    ['rust-panic', 'Rust panic', {file:'src/parse.rs', line:27, column:9}, 1],
+    ['rust-panic', 'Rust panic', {file:'src/parse.rs', line:41, column:30}, 1],
+    ['rust-panic', 'Rust panic', {file:'src/bin/report.rs', line:18, column:13}, 1],
+  ]);
+  assert.equal(report.findings[0].steps[0], 'rustc --explain E0308');
+  assert.equal(report.findings[2].steps[0], 'cargo clippy --explain bool_comparison');
+  assert.deepEqual(report.findings.map(f => f.category), ['build', 'build', 'build', 'runtime', 'runtime', 'runtime']);
+  const output = cli(['analyze','-','--format','sarif','--fail-on-findings'], log);
+  assert.equal(output.status, 1);
+  const results = JSON.parse(output.stdout).runs[0].results;
+  assert.deepEqual(results.map(r => r.locations[0].physicalLocation.region), [
+    {startLine:4, startColumn:18}, {startLine:12, startColumn:5}, {startLine:3, startColumn:8},
+    {startLine:27, startColumn:9}, {startLine:41, startColumn:30}, {startLine:18, startColumn:13},
+  ]);
+  assert.doesNotMatch(output.stdout + JSON.stringify(report) + markdown(report),
+    /totl|three|enabled|parses_input|rejects_empty|left == right|unwrap|index out of bounds|could not compile/);
+});
+
+test('rustc --error-format=short is read; a header without a Rust location is not', () => {
+  assert.deepEqual(analyze('src/main.rs:4:18: error[E0308]: mismatched types\nsrc/lib.rs:2:1: error: expected item').findings
+    .map(f => [f.title, f.location]), [
+    ['Rust compiler error E0308', {file:'src/main.rs', line:4, column:18}],
+    ['Rust compilation failed', {file:'src/lib.rs', line:2, column:1}],
+  ]);
+  for (const log of [
+    'error: could not compile `demo` (lib) due to 2 previous errors',
+    'error[E0308]: mismatched types\n\n --> src/main.rs:4:18',
+    'error: invalid type: integer `1`, expected a string\n --> Cargo.toml:3:11',
+    "  thread 'main' panicked at src/main.rs:2:5:",
+  ]) assert.deepEqual(analyze(log).findings.filter(f => f.id.startsWith('rust-')), [], log);
+});
+
+test('Rust warnings, passing tests and quoted panics report nothing', () => {
+  const report = analyze(readFileSync(resolve('test/fixtures/rust-non-failures.txt'), 'utf8'));
+  assert.equal(report.recognized, false);
+  assert.deepEqual(report.findings, []);
+});
+
 test('Terraform handles ANSI colors, .tfvars/.tf.json paths and omits unsafe paths', () => {
   const log = [
     '\x1b[31m│\x1b[0m \x1b[1m\x1b[31mError: Invalid value\x1b[0m',
@@ -567,4 +614,15 @@ test('Terraform handles ANSI colors, .tfvars/.tf.json paths and omits unsafe pat
     ['terraform', {file: '[path omitted]', line: 9}],
   ]);
   assert.doesNotMatch(JSON.stringify(report) + markdown(report), /ação|outside\.tf|\x1b/);
+});
+
+test('Rust patterns stay linear on long lines', () => {
+  const start = performance.now();
+  for (const line of [
+    "thread 'a' panicked at '" + "', a".repeat(4000),
+    "thread 'a' panicked at ''', " + 'a'.repeat(16000),
+    'error: ' + 'a'.repeat(16000),
+    'a'.repeat(16000) + '.rs:1',
+  ]) analyze(line);
+  assert.ok(performance.now() - start < 2000);
 });
