@@ -1,0 +1,4 @@
+src/a.cpp:5:10: fatal error: widget.h: No such file or directory
+src/b.cpp:8:10: fatal error: 'widget.h' file not found
+src/c.c:10:2: error: expected expression
+src/d.cc:9:10: fatal error: 'other.h' file not found

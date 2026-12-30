@@ -1,0 +1,39 @@
+# Azure Pipelines example: run DevRescue on a captured CI log.
+# Copy this file to the repository root as `azure-pipelines.yml`.
+#
+# Token-free and zero-install: the root CLI has no runtime dependencies,
+# so there is no download or install step below. This assumes this
+# repository's `bin/devrescue.js` (and `src/`) are present in the checkout.
+# DevRescue only prints suggestions for review; it never executes them.
+
+trigger:
+  - main
+
+pool:
+  vmImage: ubuntu-latest
+
+steps:
+  - task: UseNode@1
+    inputs:
+      version: "22.x"
+
+  # 1. Capture your build or test output as `ci.log`, for example:
+  #    npm test >ci.log 2>&1
+  # The copy below keeps this example runnable as-is, fully offline:
+  - script: cp examples/build.log ci.log
+    displayName: Capture log
+
+  # 2. Analyze the captured log, even if an earlier step failed.
+  #    Only sanitized Markdown is written out; the raw log is not
+  #    published as an artifact.
+  #    Diagnostic sidecar: findings alone do not fail the run. To fail it
+  #    on findings, add --fail-on-findings and remove continueOnError.
+  - script: node bin/devrescue.js analyze ci.log --markdown > devrescue-report.md
+    displayName: Analyze log with DevRescue
+    condition: always()
+    continueOnError: true
+
+  - publish: devrescue-report.md
+    artifact: devrescue-report
+    displayName: Publish DevRescue report
+    condition: always()

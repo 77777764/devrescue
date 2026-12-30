@@ -33,7 +33,7 @@ node bin/devrescue.js doctor .
 
 ## GitLab CI e CircleCI
 
-Exemplos sem token e sem instalação, que executam o mesmo CLI local sem dependências, estão em [examples/gitlab-ci.yml](examples/gitlab-ci.yml) e [examples/circleci.yml](examples/circleci.yml). Copie um dos arquivos para a raiz do repositório com o nome esperado pela CI, capture seu log como indicado e revise o relatório Markdown sanitizado. Os comandos sugeridos são apenas exibidos para revisão e nunca são executados.
+Exemplos sem token e sem instalação, que executam o mesmo CLI local sem dependências, estão em [examples/gitlab-ci.yml](examples/gitlab-ci.yml), [examples/circleci.yml](examples/circleci.yml), [examples/azure-pipelines.yml](examples/azure-pipelines.yml) e [examples/bitbucket-pipelines.yml](examples/bitbucket-pipelines.yml). Copie um dos arquivos para a raiz do repositório com o nome esperado pela CI, capture seu log como indicado e revise o relatório Markdown sanitizado. Os comandos sugeridos são apenas exibidos para revisão e nunca são executados.
 O CLI raiz gera o relatório SARIF 2.1.0 localmente. Cada grupo inclui o número de ocorrências e a primeira linha do log. Alguns leitores ocultam resultados sem um caminho relativo e uma linha de código válidos. Revise os caminhos antes de compartilhar o arquivo.
 
 ## Publicação
@@ -48,9 +48,9 @@ O acesso hospedado mantém o teste de três horas por identidade GitHub e acesso
 
 ## Limites e privacidade
 
-A CLI raiz e a Action usam 20 regras. O navegador e a CLI de `apps/web` usam 21. Logs UTF-8 aceitam até 2 MiB, 60 mil linhas, 16.384 unidades UTF-16 por linha e 200 grupos. A raiz rejeita texto acima dos limites e para ao chegar a 200 grupos. O web indica cortes nas linhas ou nos grupos. A saída é 0 para sucesso, 1 para achados com `--fail-on-findings` e 2 para erro de entrada, uso ou operação.
+A CLI raiz e a Action usam 26 regras, incluindo diagnósticos de compilação, testes com falha e pilhas de chamadas de `panic` em Go. O navegador e a CLI de `apps/web` usam 21. Logs UTF-8 aceitam até 2 MiB, 60 mil linhas, 16.384 unidades UTF-16 por linha e 200 grupos. A raiz rejeita texto acima dos limites e para ao chegar a 200 grupos. O web indica cortes nas linhas ou nos grupos. A saída é 0 para sucesso, 1 para achados com `--fail-on-findings` e 2 para erro de entrada, uso ou operação.
 
-Use `analyze -` para stdin, `compare antes.log depois.log` para comparar, `doctor . --json` para verificar e `fix .` para visualizar. Apenas `fix . --apply ignore-env` altera o projeto. Trabalhe em diretórios confiáveis e estáveis. Sem rede na CLI, a análise escreve no terminal e, se configurado, em `GITHUB_STEP_SUMMARY`. O JSON raiz mantém `sanitizedLog` vazio. A exportação web usa IDs por regra e ordem, referências de linha e `generatedAt: null`. Nomes e caminhos podem expor dados sensíveis. A triagem não substitui a auditoria, o SAST ou os testes do projeto.
+Use `analyze -`, `analyze --stdin` ou envie o log por um pipe direto para `devrescue`, `compare antes.log depois.log` para comparar, `doctor . --json` para verificar e `fix .` para visualizar. Apenas `fix . --apply ignore-env` altera o projeto. Trabalhe em diretórios confiáveis e estáveis. Sem rede na CLI, a análise escreve no terminal e, se configurado, em `GITHUB_STEP_SUMMARY`. O JSON raiz mantém `sanitizedLog` vazio. A exportação web usa IDs por regra e ordem, referências de linha e `generatedAt: null`. Nomes e caminhos podem expor dados sensíveis. A triagem não substitui a auditoria, o SAST ou os testes do projeto.
 
 Use os logs originais na comparação. O agrupamento e a comparação distinguem os caminhos em memória, mesmo quando o relatório mostra `[path omitted]`. A identidade privada não fica no JSON.
 

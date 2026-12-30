@@ -1,0 +1,29 @@
+# Bitbucket Pipelines example: run DevRescue on a captured CI log.
+# Copy this file to the repository root as `bitbucket-pipelines.yml`.
+#
+# Token-free and zero-install: the root CLI has no runtime dependencies,
+# so there is no download or install step below. This assumes this
+# repository's `bin/devrescue.js` (and `src/`) are present in the checkout.
+# DevRescue only prints suggestions for review; it never executes them.
+
+image: node:22
+
+pipelines:
+  default:
+    - step:
+        name: Analyze log with DevRescue
+        script:
+          # To diagnose a real test, replace the copy with these two lines:
+          # - test_status=0
+          # - npm test >ci.log 2>&1 || test_status=$?
+          # After analysis, add a final script entry to restore the test status:
+          # - exit "${test_status:-0}"
+          # The copy below keeps this example runnable as-is, fully offline:
+          - cp examples/build.log ci.log
+          # Diagnostic sidecar: analyze exits 0 on findings, so they alone do
+          # not fail the step. Add --fail-on-findings to fail it on findings.
+          # Only sanitized Markdown is written out; the raw log is not kept
+          # as an artifact.
+          - node bin/devrescue.js analyze ci.log --markdown > devrescue-report.md
+        artifacts:
+          - devrescue-report.md

@@ -1,0 +1,20 @@
+# example.invalid/demo/build
+./broken.go:4:9: undefined: missingValue
+FAIL	example.invalid/demo/build [build failed]
+FAIL
+--- FAIL: TestTotal (0.00s)
+    tally_test.go:6: got 3, want 4
+--- FAIL: TestEmpty (0.00s)
+    --- FAIL: TestEmpty/empty_result (0.00s)
+        tally_test.go:11: expected empty result
+FAIL
+FAIL	example.invalid/demo/tests	0.002s
+FAIL
+panic: missing value
+
+goroutine 1 [running]:
+main.stop(...)
+	example.invalid/demo/panic/main.go:8
+main.main()
+	example.invalid/demo/panic/main.go:4 +0x25
+exit status 2
