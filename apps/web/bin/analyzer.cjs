@@ -50,13 +50,13 @@ function redact(s) {
 const RULES = [
     {
         id: "ts-diagnostic",
-        title: "TypeScript compile error",
+        title: (m) => `TypeScript error ${m[4]}`,
         category: "typescript",
         severity: "error",
         confidence: 0.95,
         pattern: /(?<![\w./\\-])([\w./\\-]+\.(?:tsx?|mts|cts))[(:](\d+)[,:](\d+)\)?:?\s*(?:-\s*)?error\s+(TS\d+):\s*(.+)/,
         location: (m) => `${m[1]}:${m[2]}:${m[3]}`,
-        key: (m) => `${m[1]}:${m[2]}:${m[4]}`,
+        key: (m) => `${m[4]}|${m[1]}`,
         explanation: "The TypeScript compiler reported a type or syntax error at a specific file and line.",
         commands: ["npx tsc --noEmit --pretty", "npx tsc --noEmit --listFiles | head"],
         warnings: ["Avoid silencing with `any` or `@ts-ignore`; fix the underlying type."],
@@ -387,7 +387,7 @@ function analyze(raw) {
             map.set(k, {
                 id: k,
                 ruleId: r.id,
-                title: r.title,
+                title: typeof r.title === "function" ? r.title(m) : r.title,
                 category: r.category,
                 severity: r.severity,
                 confidence: r.confidence,

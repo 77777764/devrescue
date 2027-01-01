@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The workbench analyzer names the TypeScript error code in each finding and groups repeated diagnostics of the same code in one file, keeping the first location and up to three evidence lines (#69).
 - The Workbench log box accepts a dropped `.log`, `.txt` or text file, read with the same UTF-8 and 2 MiB checks as Upload, and highlights while a file is dragged over it (#15).
 - Add `analyze --format junit` to export grouped findings as dependency-free JUnit XML with escaped attributes, stripped control characters and redacted failure details (#33).
 - Report each Jest (`● suite › test`) and Vitest (` FAIL  file > test`) failure, and each test file that failed to run, at the first application frame of its block. Jest's `Summary of all failing tests` repeat is not counted again, and the generic test finding is not added for lines these findings cover (#24).

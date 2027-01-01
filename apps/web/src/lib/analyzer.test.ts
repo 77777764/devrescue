@@ -22,9 +22,32 @@ describe("analyzer", () => {
     const ts = r.findings.filter((f) => f.ruleId === "ts-diagnostic");
     expect(ts).toHaveLength(2);
     expect(ts.find((f) => f.location === "src/api/client.ts:42:7")?.occurrences).toBe(2);
+    expect(ts.find((f) => f.location === "src/api/client.ts:42:7")?.title).toBe(
+      "TypeScript error TS2322",
+    );
+    expect(ts.find((f) => f.location === "src/routes/home.tsx:12:3")?.title).toBe(
+      "TypeScript error TS2304",
+    );
     expect(ids(sample("Node / TypeScript build"))).toEqual(
       expect.arrayContaining(["npm-missing-script", "eaddrinuse", "oom"]),
     );
+  });
+  it("groups TypeScript diagnostics by error code and file path", () => {
+    const log = [
+      "src/api.ts(12,3): error TS2322: Type 'string' is not assignable to type 'number'.",
+      "src/api.ts(18,9): error TS2322: Type 'boolean' is not assignable to type 'number'.",
+      "src/api.ts(20,1): error TS2307: Cannot find module './missing'.",
+      "src/other.ts(4,2): error TS2322: Type 'string' is not assignable to type 'number'.",
+    ].join("\n");
+    const ts = analyze(log).findings.filter((f) => f.ruleId === "ts-diagnostic");
+    expect(ts).toHaveLength(3);
+    const grouped = ts.find((f) => f.location === "src/api.ts:12:3")!;
+    expect(grouped.title).toBe("TypeScript error TS2322");
+    expect(grouped.occurrences).toBe(2);
+    expect(grouped.evidence).toHaveLength(2);
+    expect(grouped.evidence[1]).toContain("Type 'boolean'");
+    expect(ts.find((f) => f.location === "src/api.ts:20:1")?.title).toBe("TypeScript error TS2307");
+    expect(ts.find((f) => f.location === "src/other.ts:4:2")?.occurrences).toBe(1);
   });
   it("missing module supersedes traceback", () => {
     const i = ids(sample("Python service"));
