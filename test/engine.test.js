@@ -189,6 +189,8 @@ test('all supported rule families have executable fixtures',()=>{
  samples.push('src/main.cc:5:1: error: expected expression');
  samples.push('main.go:4:9: undefined: value', '--- FAIL: TestTotal', 'panic: runtime error: index out of range', 'WARNING: DATA RACE\nRead at 0x00c00001c0b8 by goroutine 7:', '│ Error: Missing required argument');
  samples.push('error[E0308]: mismatched types\n --> src/main.rs:4:18', "thread 'main' panicked at src/main.rs:2:5:");
+ samples.push('error: linker `cc` not found', 'error: failed to run custom build command for `a v0.1.0`', 'error: no matching package named `a` found',
+  'error: the lock file /app/Cargo.lock needs to be updated but --locked was passed to prevent this', 'error: unclosed table, expected `]`\n --> Cargo.toml:5:14');
  samples.push('Program.cs(5,31): error CS1002: ; expected', '  Failed App.Tests.Total [1 ms]');
  samples.push('src/App.tsx:12:5: ERROR: Expected identifier');
  samples.push('  ● cart › adds items');
@@ -922,6 +924,69 @@ test('rustc --error-format=short is read; a header without a Rust location is no
   ]) assert.deepEqual(analyze(log).findings.filter(f => f.id.startsWith('rust-')), [], log);
 });
 
+test('panics of Rust 1.91 and later, which print the thread ID, are located', () => {
+  const log = ["thread 'main' (16088) panicked at src/main.rs:3:21:", 'index out of bounds: the len is 0 but the index is 3',
+    "thread '<unnamed>' (8880) panicked at src/main.rs:9:44:", 'boom'].join('\n');
+  assert.deepEqual(analyze(log).findings.map(f => [f.id, f.location, f.logLine]), [
+    ['rust-panic', {file:'src/main.rs', line:3, column:21}, 1],
+    ['rust-panic', {file:'src/main.rs', line:9, column:44}, 3],
+  ]);
+  assert.equal(cli(['analyze','-','--fail-on-findings'], log).status, 1);
+  for (const line of ["thread 'main' (id) panicked at src/main.rs:3:21:", "+ grep \"thread 'main' (16088) panicked at src/main.rs:3:21:\" expected.txt"])
+    assert.deepEqual(analyze(line).findings, [], line);
+});
+
+test('cargo and linker failures without a Rust location are reported once', () => {
+  const log = readFileSync(resolve('test/fixtures/cargo-failures.txt'), 'utf8');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.location, f.occurrences]), [
+    ['rust-panic', {file:'src/lib.rs', line:5, column:17}, 1],
+    ['rust-panic', {file:'src/lib.rs', line:9, column:44}, 2],
+    ['cargo-build-script', {file:'build.rs', line:1, column:13}, 1],
+    ['cargo-build-script', null, 1],
+    ['rust-linker', null, 1],
+    ['cargo-dependency', null, 2],
+    ['cargo-lock', null, 1],
+    ['cargo-manifest', {file:'Cargo.toml', line:5, column:14}, 1],
+    ['cargo-manifest', {file:'[path omitted]', line:5, column:14}, 1],
+    ['cargo-manifest', null, 1],
+  ]);
+  assert.deepEqual([...new Set(report.findings.map(f => f.id + ' ' + f.category))], ['rust-panic runtime', 'cargo-build-script build',
+    'rust-linker build', 'cargo-dependency dependencies', 'cargo-lock dependencies', 'cargo-manifest build']);
+  const output = cli(['analyze','-','--format','sarif','--fail-on-findings'], log);
+  assert.equal(output.status, 1);
+  assert.doesNotMatch(output.stdout + JSON.stringify(report) + markdown(report),
+    /okdep|no-such-crate|badlib|nofeature|nowhere_to_be_found|pkg-config|no compiler found|boom|left == right|unclosed/);
+});
+
+test('the wording of older cargo versions is read', () => {
+  const manifest = 'error: failed to parse manifest at `/app/Cargo.toml`\n\nCaused by:\n  could not parse input as TOML\n\nCaused by:\n  TOML parse error at line 8, column 27\n    |\n  8 | native = {';
+  assert.deepEqual(analyze(manifest).findings.map(f => [f.id, f.location]), [['cargo-manifest', {file:'/app/Cargo.toml', line:8, column:27}]]);
+  assert.deepEqual(analyze('error: the lock file /app/Cargo.lock needs to be updated but --frozen was passed to prevent this').findings.map(f => f.id), ['cargo-lock']);
+  const get = 'error: failed to get `a` as a dependency of package `b v0.1.0 (/app)`\n\nCaused by:\n  failed to load source for dependency `a`';
+  assert.deepEqual(analyze(get).findings.map(f => f.id), ['cargo-dependency']);
+  // A manifest error earlier in the log does not hide a later, separate dependency error.
+  assert.deepEqual(analyze('error: unclosed table\n --> Cargo.toml:5:14\n  |\n\n' + get).findings.map(f => f.id), ['cargo-manifest', 'cargo-dependency']);
+});
+
+test('a build script error does not borrow the panic of a later command', () => {
+  const log = 'error: failed to run custom build command for `a v0.1.0 (/app)`\n\nCaused by:\n  --- stderr\n  no tool\nerror: test failed\n  thread \'main\' panicked at src/main.rs:2:5:';
+  assert.deepEqual(analyze(log).findings.map(f => [f.id, f.location]), [['cargo-build-script', null]]);
+});
+
+test('cargo warnings, notes and quoted cargo errors report nothing', () => {
+  for (const line of [
+    'warning: /app/Cargo.toml: unused manifest key: package.nam\n --> Cargo.toml:3:1',
+    'warning: linking with `cc` failed: retrying',
+    '  error: linking with `cc` failed: exit status: 1',
+    '+ grep "error: no matching package named `a` found" cargo.log',
+    'error: no matching package manager found',
+    'error: could not compile `demo` (lib) due to 1 previous error',
+    'error: test failed, to rerun pass `--lib`',
+    'error: expected a table\n --> config/app.toml:3:11',
+  ]) assert.deepEqual(analyze(line).findings, [], line);
+});
+
 test('Rust warnings, passing tests and quoted panics report nothing', () => {
   const report = analyze(readFileSync(resolve('test/fixtures/rust-non-failures.txt'), 'utf8'));
   assert.equal(report.recognized, false);
@@ -1006,6 +1071,11 @@ test('Rust patterns stay linear on long lines', () => {
     "thread 'a' panicked at '" + "', a".repeat(4000),
     "thread 'a' panicked at ''', " + 'a'.repeat(16000),
     'error: ' + 'a'.repeat(16000),
+    "thread 'a' (" + '1'.repeat(16000),
+    'error: linking with `' + 'a'.repeat(16000),
+    'error: the lock file ' + ' needs to be updated but --'.repeat(600),
+    'error: a\n --> ' + 'a/'.repeat(8000),
+    'error: failed to run custom build command for `a`\n' + ('  ' + "thread 'a' panicked at ".repeat(600) + '\n').repeat(40),
     'a'.repeat(16000) + '.rs:1',
   ]) analyze(line);
   assert.ok(performance.now() - start < 2000);

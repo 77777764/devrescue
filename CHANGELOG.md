@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Report Rust panics again for Rust 1.91 and later, which print the thread ID in the panic line. Also report failed build scripts, at the line where `build.rs` panicked, linker errors, dependencies that do not resolve, a missing or outdated `Cargo.lock` with `--locked`, and invalid `Cargo.toml` files at their line (#74).
 - The workbench analyzer names the TypeScript error code in each finding and groups repeated diagnostics of the same code in one file, keeping the first location and up to three evidence lines (#69).
 - Report Go data races (`WARNING: DATA RACE`) at the first line of the access outside the standard library, grouped by that line. A test that failed only because of the race is no longer located in Go's own `testing.go` (#73).
 - The Workbench log box accepts a dropped `.log`, `.txt` or text file, read with the same UTF-8 and 2 MiB checks as Upload, and highlights while a file is dragged over it (#15).

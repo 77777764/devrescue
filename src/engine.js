@@ -124,7 +124,19 @@ const terraformLocation = /^[ \t]*│?[ \t]+on[ \t]+((?:[A-Za-z]:)?[^\s,][^,\r\n
 const rustError = /^error(?:\[(E\d{4})\])?: \S|^((?:[A-Za-z]:)?[^\s:][^:]*\.rs):([1-9]\d{0,8}):([1-9]\d{0,8}): error(?:\[(E\d{4})\])?: \S/;
 const rustArrow = /^ *--> ((?:[A-Za-z]:)?[^\s:][^:]*\.rs):([1-9]\d{0,8}):([1-9]\d{0,8})$/;
 // Rust 1.73+ ends the line with the location; older versions quote the message first.
-const rustPanic = /^thread '[^'\n]*' panicked at (?:'.*', )?((?:[A-Za-z]:)?[^\s:'][^:']*\.rs):([1-9]\d{0,8}):([1-9]\d{0,8}):?$/;
+// Rust 1.91+ prints the thread ID after the name: "thread 'main' (4711) panicked at".
+const rustPanic = /^thread '[^'\n]*'(?: \(\d{1,20}\))? panicked at (?:'.*', )?((?:[A-Za-z]:)?[^\s:'][^:']*\.rs):([1-9]\d{0,8}):([1-9]\d{0,8}):?$/;
+// The linker and cargo itself fail without a Rust source location.
+const rustLinker = /^error: (?:linking with `[^`]+` failed: |linker `[^`]+` not found$)/;
+const cargoBuildScript = /^error: failed to run custom build command for `/;
+const cargoDependency = /^error: (?:no matching package (?:named `[^`]+` )?found$|failed to select a version for (?:the requirement )?`|failed to get `[^`]+` as a dependency of package `)/;
+// The wording changed between cargo versions; both are in use.
+const cargoLock = /^error: (?:the lock file .+ needs to be updated but|cannot (?:create|update) the lock file .+ because) --(?:locked|frozen) was passed to prevent this$/;
+// Newer versions point at the manifest like rustc does: "error: <message>", then
+// " --> Cargo.toml:line:col". Older ones name the file first and the line below it.
+const cargoManifest = /^error: failed to parse manifest at `([^`]+)`$|^error: \S/;
+const cargoArrow = /^ *--> ((?:(?:[A-Za-z]:)?[^\s:][^:]*[\\/])?Cargo\.toml):([1-9]\d{0,8}):([1-9]\d{0,8})$/;
+const tomlError = /^TOML parse error at line ([1-9]\d{0,8}), column ([1-9]\d{0,8})$/;
 // MSBuild prints "File.cs(line,col): error CS1002: ...", optionally after a "1>"
 // node prefix and before a "[project.csproj]" suffix.
 const csharpError = /^\s*(?:\d{1,4}>)?((?:[A-Za-z]:)?[^\s:(][^:(]*\.cs)\(([1-9]\d{0,8}),([1-9]\d{0,8})(?:,\d{1,9},\d{1,9})?\): error (CS\d{4}): /;
@@ -178,6 +190,11 @@ export const rules = [
   rule('terraform', terraformError, 'Terraform command failed', 'Terraform reported a configuration, plan, apply or provider error. The linked line points to the reported .tf block when present.', ['terraform validate', 'Inspect the reported .tf file and line, then rerun terraform plan before applying changes.'], 'infrastructure'),
   rule('rust-compiler', rustError, 'Rust compilation failed', 'rustc rejected the code at the reported location. Later errors can follow from the first one.', ['cargo check', 'Fix the first error at the reported location, then rebuild.'], 'build'),
   rule('rust-panic', rustPanic, 'Rust panic', 'A Rust thread panicked at the reported location; under cargo test, the test running on that thread failed.', ['Rerun with RUST_BACKTRACE=1 to print the call stack, for example RUST_BACKTRACE=1 cargo test <test_name>.', 'Inspect the values used at the reported line.'], 'runtime'),
+  rule('rust-linker', rustLinker, 'Rust linking failed', 'The code compiled, but the linker failed or is not installed. A native library or symbol may be missing.', ['Read the linker notes below the error for the missing library or symbol.', 'Check that the linker and the native libraries for the target are installed.'], 'build'),
+  rule('cargo-build-script', cargoBuildScript, 'Cargo build script failed', 'The build script (build.rs) of a package stopped with an error. The linked line, if any, is where it panicked.', ['Read the --- stderr part of the error: it often names a missing tool or native library.', 'cargo build -vv -p <package>'], 'build'),
+  rule('cargo-dependency', cargoDependency, 'Cargo dependency could not be resolved', 'No available version of a package satisfies the manifests, or its source could not be loaded.', ['Check the name, version and features of the package that the error names.', 'cargo tree -i <package>', 'git diff -- Cargo.toml Cargo.lock'], 'dependencies'),
+  rule('cargo-lock', cargoLock, 'Cargo.lock is missing or out of date', '--locked and --frozen require a Cargo.lock that matches every Cargo.toml.', ['Run cargo check without --locked, then review and commit the Cargo.lock change.', 'cargo --version'], 'dependencies'),
+  rule('cargo-manifest', cargoManifest, 'Cargo manifest is invalid', 'cargo could not read a Cargo.toml.', ['Fix the manifest at the reported line.', 'cargo metadata --no-deps --format-version 1'], 'build'),
   rule('dotnet-compiler', csharpError, 'C# compilation failed', 'The C# compiler rejected the code at the reported location. Later errors can follow from the first one.', ['dotnet build', 'Fix the first error at the reported location, then rebuild.'], 'build'),
   rule('dotnet-test', dotnetFailed, '.NET test failed', 'dotnet test reported a failing test. The linked line is the first stack frame with a source location, where the test stopped; it is not necessarily the root cause.', ['Rerun only the failing test, for example dotnet test --filter "FullyQualifiedName~<TestName>".', 'Inspect the values at the linked line and recent changes to the code under test.'], 'tests'),
   rule('esbuild-error', esbuildError, 'esbuild build error', 'esbuild, run directly or by Vite, rejected the source at the reported location.', ['Fix the syntax or unsupported construct at the reported location.', 'Rebuild with the same bundler version and target settings.'], 'build'),
@@ -461,6 +478,33 @@ function terraformErrorLocation(lines, i) {
   return boxed ? null : undefined;
 }
 
+// An error that cargo prints goes on until a line that is neither blank, indented nor "Caused by:".
+function findInCargoError(lines, i, pattern) {
+  for (let j = i + 1; j < lines.length && /^(?:\s|Caused by:$|$)/.test(lines[j]); j++) {
+    const match = pattern.exec(lines[j].trimStart());
+    if (match) return match;
+  }
+  return null;
+}
+// cargo indents the output of a build script, so its panic is not a finding of its own.
+function cargoBuildScriptLocation(lines, i) {
+  const at = findInCargoError(lines, i, rustPanic);
+  return at && {file: at[1], line: Number(at[2]), column: Number(at[3])};
+}
+function cargoManifestLocation(lines, i, file) {
+  const arrow = cargoArrow.exec(lines[i+1]);
+  if (arrow) return {file: arrow[1], line: Number(arrow[2]), column: Number(arrow[3])};
+  if (!file) return undefined;
+  const at = findInCargoError(lines, i, tomlError);
+  return at && {file, line: Number(at[1]), column: Number(at[2])};
+}
+// After a broken manifest of a dependency, cargo adds that it failed to get this dependency.
+function followsManifestError(lines, i) {
+  let j = i - 1;
+  while (j > 0 && /^ *(?:\d+ +)?\|/.test(lines[j])) j--;
+  return j >= 0 && cargoArrow.test(lines[j]);
+}
+
 // rustc names an error code in the header. Clippy names the lint in the notes
 // of the same diagnostic, which ends at a blank line.
 function rustDetails(lines, i, code, base) {
@@ -635,6 +679,16 @@ export function analyze(input) {
         location = {file: at[0], line: Number(at[1]), column: Number(at[2])};
       } else if (r.id === 'rust-panic') {
         location = {file: match[1], line: Number(match[2]), column: Number(match[3])};
+      } else if (r.id === 'cargo-build-script') {
+        location = cargoBuildScriptLocation(lines, i);
+      } else if (r.id === 'cargo-manifest') {
+        location = cargoManifestLocation(lines, i, match[1]);
+        if (location === undefined) continue;
+      } else if (r.id === 'cargo-dependency') {
+        if (followsManifestError(lines, i)) continue;
+        location = null;
+      } else if (r.id === 'rust-linker' || r.id === 'cargo-lock') {
+        location = null;
       } else if (r.id === 'dotnet-compiler') {
         location = {file: match[1], line: Number(match[2]), column: Number(match[3])};
         if (msbuildSummary && findings.has(findingKey({id: r.id, location}))) continue;
