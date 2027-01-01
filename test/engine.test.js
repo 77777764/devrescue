@@ -1,9 +1,11 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {analyze,sanitize,redact,compare,markdown,junit,MAX_BYTES,rules} from '../src/engine.js';
-test('deduplicates exact compiler locations, keeps independent locations',()=>{
+test('deduplicates exact compiler locations and groups one code per file',()=>{
  const r=analyze('src/api.ts(45,7): error TS2322: mismatch\nsrc/api.ts(45,7): error TS2322: mismatch\nsrc/api.ts:46:2 error TS2322: mismatch');
- assert.equal(r.findings.length,2);assert.equal(r.findings[0].occurrences,2);assert.deepEqual(r.findings[0].location,{file:'src/api.ts',line:45,column:7});
+ assert.equal(r.findings.length,1);assert.equal(r.findings[0].occurrences,3);assert.deepEqual(r.findings[0].location,{file:'src/api.ts',line:45,column:7});
+ const other=analyze('src/api.ts(45,7): error TS2322: mismatch\nsrc/other.ts(45,7): error TS2322: mismatch');
+ assert.equal(other.findings.length,2);
 });
 test('Python traceback uses last frame without false DNS matches',()=>{
  const r=analyze('Traceback (most recent call last):\n  File "main.py", line 12, in <module>\nModuleNotFoundError: No module named \'requests\'');
@@ -329,18 +331,18 @@ test('SARIF groups results, links unique rules and keeps redacted evidence', () 
   const [{tool, results}] = report.runs;
   assert.equal(tool.driver.name, 'DevRescue');
   assert.deepEqual(tool.driver.rules.map(rule => rule.id), ['typescript', 'disk']);
-  assert.deepEqual(results.map(r => r.ruleId), ['typescript', 'typescript', 'disk']);
+  assert.deepEqual(results.map(r => r.ruleId), ['typescript', 'disk']);
   for (const r of results) {
     assert.equal(tool.driver.rules[r.ruleIndex].id, r.ruleId);
     assert.equal(r.level, 'error');
     assert.match(r.message.text, /log line/);
   }
-  assert.equal(results[0].properties.occurrences, 2);
+  assert.equal(results[0].properties.occurrences, 3);
   assert.equal(results[0].properties.logLine, 1);
   assert.deepEqual(results[0].locations, [{physicalLocation: {
     artifactLocation: {uri:'src/api.ts'}, region: {startLine:45, startColumn:7},
   }}]);
-  assert.equal(results[2].locations, undefined);
+  assert.equal(results[1].locations, undefined);
   assert.equal(cli(['analyze','-','--format=sarif'], log).stdout, result.stdout);
 });
 
@@ -1129,6 +1131,43 @@ test('a TS2307 line is one TypeScript finding, while other unresolved modules st
   assert.deepEqual(analyze("Error: Cannot find module 'x'\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1145:15)").findings.map(f => f.id), ['js-module']);
 });
 
+test('repeated tsc codes in one file become one finding with a count and sample locations', () => {
+  const log = [
+    "src/api.ts(45,7): error TS2322: Type 'string' is not assignable to type 'number'.",
+    "src/api.ts(51,3): error TS2322: Type 'boolean' is not assignable to type 'number'.",
+    "src/api.ts(52,3): error TS2322: Type 'null' is not assignable to type 'number'.",
+    "src/api.ts(60,1): error TS2322: Type 'undefined' is not assignable to type 'number'.",
+    "src/api.ts(45,7): error TS2322: Type 'string' is not assignable to type 'number'.",
+    '',
+    "src/api.ts:12:15 - error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.",
+    "src/user.ts(9,15): error TS2322: Type 'string' is not assignable to type 'Id'.",
+    '',
+    'Found 7 errors in 2 files.',
+    '',
+    'Errors  Files',
+    '     5  src/api.ts:45',
+    '     1  src/user.ts:9',
+  ].join('\n');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.title, f.location, f.occurrences]), [
+    ['TypeScript error TS2322', {file: 'src/api.ts', line: 45, column: 7}, 5],
+    ['TypeScript error TS2345', {file: 'src/api.ts', line: 12, column: 15}, 1],
+    ['TypeScript error TS2322', {file: 'src/user.ts', line: 9, column: 15}, 1],
+  ]);
+  // The first location is the finding location; up to three distinct samples are kept.
+  assert.deepEqual(report.findings[0].sampleLocations, [
+    {file: 'src/api.ts', line: 45, column: 7},
+    {file: 'src/api.ts', line: 51, column: 3},
+    {file: 'src/api.ts', line: 52, column: 3},
+  ]);
+  assert.deepEqual(report.findings[1].sampleLocations, [{file: 'src/api.ts', line: 12, column: 15}]);
+  assert.equal(report.findings[0].logLine, 1);
+  // Sample paths follow the export rules of the finding location.
+  const unsafe = analyze("src/[private]/api.ts(4,1): error TS2345: x\nsrc/[private]/api.ts(5,1): error TS2345: y");
+  assert.deepEqual(unsafe.findings[0].sampleLocations.map(at => at.file), ['[path omitted]', '[path omitted]']);
+  assert.doesNotMatch(JSON.stringify(report) + markdown(report), /is not assignable to type/);
+});
+
 test('JUnit XML groups findings into testcases with redacted failure details', () => {
   const line = 'src/api.ts(45,7): error TS2322: private-sentinel';
   const log = [line, line, 'src/api.ts:46:2 error TS2322: other', 'ENOSPC'].join('\n');
@@ -1137,12 +1176,12 @@ test('JUnit XML groups findings into testcases with redacted failure details', (
   assert.equal(result.stderr, '');
   assert.doesNotMatch(result.stdout, /private-sentinel/);
   assert.ok(result.stdout.startsWith('<?xml version="1.0" encoding="UTF-8"?>\n'));
-  assert.match(result.stdout, /<testsuites name="DevRescue" tests="3" failures="3">/);
-  assert.match(result.stdout, /<testsuite name="DevRescue" tests="3" failures="3">/);
-  assert.equal((result.stdout.match(/<testcase\b/g) || []).length, 3);
-  assert.equal((result.stdout.match(/<failure\b/g) || []).length, 3);
+  assert.match(result.stdout, /<testsuites name="DevRescue" tests="2" failures="2">/);
+  assert.match(result.stdout, /<testsuite name="DevRescue" tests="2" failures="2">/);
+  assert.equal((result.stdout.match(/<testcase\b/g) || []).length, 2);
+  assert.equal((result.stdout.match(/<failure\b/g) || []).length, 2);
   assert.match(result.stdout, /classname="build"[^>]*file="src\/api\.ts"/);
-  assert.match(result.stdout, /2 occurrence\(s\)/);
+  assert.match(result.stdout, /3 occurrence\(s\)/);
   assert.match(result.stdout, /type="typescript"/);
   const diskCase = (result.stdout.match(/<testcase\b[\s\S]*?<\/testcase>/g) || []).find(block => block.includes('type="disk"'));
   assert.ok(diskCase);

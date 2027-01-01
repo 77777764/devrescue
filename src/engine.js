@@ -222,10 +222,24 @@ function findingKey({id, location, title}) {
   if (id === 'typescript' || id === 'node-exception') parts.push(title);
   return JSON.stringify(parts);
 }
+// tsc repeats the same code at many lines of one file. Those diagnostics are
+// one finding: the first location, a count and up to three sample locations.
+const MAX_TYPESCRIPT_SAMPLES = 3;
+function typescriptKey(code, file) {
+  return JSON.stringify(['typescript', code, file]);
+}
+function addTypescriptSample(finding, location) {
+  if (finding.sampleLocations.length >= MAX_TYPESCRIPT_SAMPLES) return;
+  const {file, line, column} = location;
+  if (finding.sampleLocations.some(at => at.file === file && at.line === line && at.column === column)) return;
+  finding.sampleLocations.push({file, line, column});
+}
 function exportFinding([key, finding]) {
   // Keep comparison identity out of JSON, Markdown and the public finding object.
   const loc = finding.location;
   const result = {...finding, location: loc && {...loc, file: exportPath(loc.file)}};
+  if (result.sampleLocations)
+    result.sampleLocations = result.sampleLocations.map(at => ({...at, file: exportPath(at.file)}));
   if (result.location?.file === omittedPath || result.id === 'cpp-compiler') privateKeys.set(result, key);
   return result;
 }
@@ -790,12 +804,17 @@ export function analyze(input) {
       explained = true;
       // GCC and Clang report the same missing include from different translation units.
       const header = cpp && cpp[4].match(/^(?:'([^']+)' file not found|(.+): No such file or directory)$/);
-      const key = header ? JSON.stringify([r.id, 'include', header[1] || header[2]]) : findingKey({id:r.id, location, title:detail.title});
+      // One TypeScript finding per code and file, so noisy tsc output stays short.
+      const code = r.id === 'typescript' && location ? typescriptError.exec(line)[1] : null;
+      const key = header ? JSON.stringify([r.id, 'include', header[1] || header[2]])
+        : code ? typescriptKey(code, location.file)
+        : findingKey({id:r.id, location, title:detail.title});
       const existing = findings.get(key);
       // Jest repeats the original failure blocks inside its summary.
       if (existing && jestSummary && jsTestBlock) continue;
       if (existing) {
         existing.occurrences++;
+        if (code) addTypescriptSample(existing, location);
         if (r.id === 'docker-build' && detail.title !== r.title && existing.title === r.title) {
           existing.title = detail.title;
           existing.cause = detail.cause;
@@ -803,7 +822,7 @@ export function analyze(input) {
         }
         continue;
       }
-      findings.set(key, {id:r.id, category:r.category, severity:'error', title:detail.title, cause:detail.cause, confidence:'pattern-match', location, logLine:i+1, evidence:r.id+' at log line '+(i+1), occurrences:1, steps:detail.steps, automaticFix:false});
+      findings.set(key, {id:r.id, category:r.category, severity:'error', title:detail.title, cause:detail.cause, confidence:'pattern-match', location, logLine:i+1, evidence:r.id+' at log line '+(i+1), occurrences:1, steps:detail.steps, automaticFix:false, ...(code ? {sampleLocations:[location]} : {})});
       if (findings.size >= 200) break;
     }
     if (findings.size >= 200) break;
