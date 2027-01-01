@@ -1,0 +1,51 @@
+==================
+WARNING: DATA RACE
+Write at 0x00c00001c0b8 by goroutine 8:
+  example.invalid/demo/tally.(*Counter).Add()
+      /home/runner/work/demo/demo/tally/counter.go:14 +0x44
+  example.invalid/demo/tally.TestAdd.func1()
+      /home/runner/work/demo/demo/tally/counter_test.go:17 +0x38
+
+Previous write at 0x00c00001c0b8 by goroutine 7:
+  example.invalid/demo/tally.(*Counter).Add()
+      /home/runner/work/demo/demo/tally/counter.go:14 +0x44
+  example.invalid/demo/tally.TestAdd.func1()
+      /home/runner/work/demo/demo/tally/counter_test.go:17 +0x38
+
+Goroutine 8 (running) created at:
+  example.invalid/demo/tally.TestAdd()
+      /home/runner/work/demo/demo/tally/counter_test.go:16 +0x8c
+  testing.tRunner()
+      /opt/hostedtoolcache/go/1.24.0/x64/src/testing/testing.go:1792 +0x225
+==================
+==================
+WARNING: DATA RACE
+Read at 0x00c00001c0c0 by goroutine 9:
+  bytes.(*Buffer).String()
+      /opt/hostedtoolcache/go/1.24.0/x64/src/bytes/buffer.go:71 +0x1d4
+  example.invalid/demo/report.(*Log).Text()
+      /home/runner/work/demo/demo/report/log.go:31 +0x1b4
+
+Previous write at 0x00c00001c0c0 by main goroutine:
+  bytes.(*Buffer).WriteString()
+      /opt/hostedtoolcache/go/1.24.0/x64/src/bytes/buffer.go:185 +0x44
+  example.invalid/demo/report.(*Log).Print()
+      /home/runner/work/demo/demo/report/log.go:24 +0x64
+==================
+==================
+WARNING: DATA RACE
+Write at 0x00c00001c0b8 by goroutine 11:
+  example.invalid/demo/tally.(*Counter).Add()
+      /home/runner/work/demo/demo/tally/counter.go:14 +0x44
+
+Previous write at 0x00c00001c0b8 by goroutine 10:
+  [failed to restore the stack]
+==================
+--- FAIL: TestAdd (0.00s)
+    testing.go:1490: race detected during execution of test
+--- FAIL: TestText (0.00s)
+    testing.go:1490: race detected during execution of test
+    log_test.go:22: got an empty report
+FAIL
+FAIL	example.invalid/demo/tally	0.021s
+FAIL

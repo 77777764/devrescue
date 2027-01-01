@@ -82,6 +82,10 @@ const pytestFailed = /^FAILED\s+((?:[A-Za-z]:)?[^\s:][^:]*\.py)::(.+?)(?: - .*)?
 const pytestHeader = /^_{3,} (\S(?:.*\S)?) _{3,}$/;
 const pytestFrame = /^((?:[A-Za-z]:)?[^\s:][^:]*\.py):([1-9]\d{0,8}): ?(?:in \S+|[A-Za-z_][\w.]*)?[ \t]*$/;
 const goFrame = /^[ \t]+((?:[A-Za-z]:)?[^\s:][^:]*\.go):([1-9]\d{0,8})(?: \+0x[\da-f]+)?$/;
+// The race detector prints two accesses, each with a "pkg.Func()" line and its source
+// line, and then where the goroutines started. The test that raced only gets goRaceNote.
+const goRaceAccess = /^(?:Write|Read|Previous write|Previous read) at 0x[\da-f]+ by (?:main goroutine|goroutine \d+)(?: \[[^\]]*\])?:$/;
+const goRaceNote = /^[ \t]+testing\.go:\d{1,9}: race detected during execution of test$/;
 const typescriptError = /error (TS\d{1,5}):/;
 // Jest prints a "● suite › test" block per failure; Vitest prints " FAIL  file > suite > test"
 // or, for a file that failed to load, " FAIL  file [ file ]".
@@ -163,6 +167,7 @@ export const rules = [
   rule('go-build', /^((?:[A-Za-z]:)?[^\s:][^:\t]*\.go):([1-9]\d{0,8}):([1-9]\d{0,8}):[ \t]+(?!(?:warning|note|info):)\S/, 'Go build diagnostic', 'Later compiler errors can follow from the first diagnostic.', ['Check the names and types at the reported file, line and column against their declarations.', 'go build <package>'], 'build'),
   rule('go-test', goTest, 'Go test failed', 'Go reported a failing test or subtest.', ['Review the assertion and the test input at the reported line.', 'go test -run <TestName> -v <package>'], 'tests'),
   rule('go-panic', /^panic: \S/, 'Go panic', 'A panic interrupted the running goroutine.', ['Inspect the first application frame and the values passed to that call.', 'Reproduce the panic locally with the same input and Go version.'], 'runtime'),
+  rule('go-race', /^WARNING: DATA RACE$/, 'Go data race', 'Two goroutines used the same memory without synchronization, and at least one of them wrote to it. The linked line is one of the two accesses.', ['Compare both stacks in the report and guard the shared value with a mutex, a channel or sync/atomic.', 'go test -race -run <TestName> -count=10 <package>'], 'runtime'),
   rule('terraform', terraformError, 'Terraform command failed', 'Terraform reported a configuration, plan, apply or provider error. The linked line points to the reported .tf block when present.', ['terraform validate', 'Inspect the reported .tf file and line, then rerun terraform plan before applying changes.'], 'infrastructure'),
   rule('rust-compiler', rustError, 'Rust compilation failed', 'rustc rejected the code at the reported location. Later errors can follow from the first one.', ['cargo check', 'Fix the first error at the reported location, then rebuild.'], 'build'),
   rule('rust-panic', rustPanic, 'Rust panic', 'A Rust thread panicked at the reported location; under cargo test, the test running on that thread failed.', ['Rerun with RUST_BACKTRACE=1 to print the call stack, for example RUST_BACKTRACE=1 cargo test <test_name>.', 'Inspect the values used at the reported line.'], 'runtime'),
@@ -285,6 +290,7 @@ function jestFileHasBlocks(lines, i) {
   return false;
 }
 function goTestLocation(line) {
+  if (goRaceNote.test(line)) return null;
   const m = /^[ \t]+((?:[A-Za-z]:)?[^\s:][^:\t]*\.go):([1-9]\d{0,8}):(?:\s|$)/.exec(line);
   return m && {file: m[1], line: Number(m[2])};
 }
@@ -308,6 +314,32 @@ function goPanicLocation(lines, i) {
       return {file: frame[1], line: Number(frame[2])};
   }
   return null;
+}
+
+// A frame of the standard library lies in "src/<import path>/", or in "<import path>/"
+// with -trimpath. Its import path has no dot in the first element.
+function goLibraryFrame(call, file) {
+  const path = /^\s*((?:[^\s/]+\/)*[^\s/.]+)\./.exec(call)?.[1];
+  if (!path || path === 'main' || path.split('/')[0].includes('.')) return false;
+  const dir = file.replace(/\\/g, '/').split('/').slice(0, -1).join('/');
+  return dir === path || dir.endsWith('/src/' + path);
+}
+// The first application frame of the reported access, or else of the previous one.
+// Undefined when no access follows the header, so the line is only text.
+function goRaceLocation(lines, i) {
+  if (!goRaceAccess.test(lines[i+1])) return undefined;
+  let first = null;
+  for (let n = i + 1; n < lines.length && n <= i + 400; n++) {
+    if (goRaceAccess.test(lines[n]) || lines[n] === '') continue;
+    if (!/^ {2}\S/.test(lines[n])) break;
+    const frame = goFrame.exec(lines[n+1]);
+    if (!frame) continue;
+    const location = {file: frame[1], line: Number(frame[2])};
+    if (!goLibraryFrame(lines[n], frame[1])) return location;
+    first ??= location;
+    n++;
+  }
+  return first;
 }
 
 // Box-drawing "│ Error:" is unambiguously Terraform/OpenTofu, even without a
@@ -478,6 +510,7 @@ export function analyze(input) {
         // Both t.Log and t.Error print source lines. Prefer the last one, as in verbose mode.
         location = goLocations.get(match[1]) || null;
         for (let j = i + 1; j < lines.length; j++) {
+          if (goRaceNote.test(lines[j])) continue;
           const frame = goTestLocation(lines[j]);
           if (!frame) break;
           location = frame;
@@ -487,6 +520,10 @@ export function analyze(input) {
         goRuntimeFailure = r.id;
       } else if (r.id === 'go-panic') {
         location = goPanicLocation(lines, i);
+        if (location === undefined) continue;
+        goRuntimeFailure = r.id;
+      } else if (r.id === 'go-race') {
+        location = goRaceLocation(lines, i);
         if (location === undefined) continue;
         goRuntimeFailure = r.id;
       } else if (r.id === 'rust-compiler') {

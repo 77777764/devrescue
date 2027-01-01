@@ -168,7 +168,7 @@ test('groups missing includes across compilers and keeps other diagnostics separ
 test('all supported rule families have executable fixtures',()=>{
  const samples=['npm error ERESOLVE','ERR_PNPM_OUTDATED_LOCKFILE','YN0028: The lockfile would have been modified','npm ci requires lock sync','Missing script: test','Cannot find module x','ModuleNotFoundError: No module named x','ImportError: cannot import name x','error TS1234: x','EADDRINUSE','ENOSPC','OOMKilled','EACCES','Cannot connect to the Docker daemon','exec format error','ERROR [builder 4/6] RUN npm ci','password authentication failed','relation "foo" does not exist','ECONNREFUSED 5432','ENOTFOUND','CERT_HAS_EXPIRED','CONFLICT (content)','FAILED tests/test_x.py::test_y - assert 1 == 2','FAIL test'];
  samples.push('src/main.cc:5:1: error: expected expression');
- samples.push('main.go:4:9: undefined: value', '--- FAIL: TestTotal', 'panic: runtime error: index out of range', '│ Error: Missing required argument');
+ samples.push('main.go:4:9: undefined: value', '--- FAIL: TestTotal', 'panic: runtime error: index out of range', 'WARNING: DATA RACE\nRead at 0x00c00001c0b8 by goroutine 7:', '│ Error: Missing required argument');
  samples.push('error[E0308]: mismatched types\n --> src/main.rs:4:18', "thread 'main' panicked at src/main.rs:2:5:");
  samples.push('Program.cs(5,31): error CS1002: ; expected', '  Failed App.Tests.Total [1 ms]');
  samples.push('src/App.tsx:12:5: ERROR: Expected identifier');
@@ -473,6 +473,52 @@ test('Verbose subtests associate assertions with their own name across interleav
     '    --- FAIL: TestList/right (0.00s)',
   ].join('\n');
   assert.deepEqual(analyze(log).findings.map(f => f.location.line), [7, 11]);
+});
+
+test('Go data races link the application line of the access, and the raced test has no source of its own', () => {
+  const log = readFileSync(resolve('test/fixtures/go-race.txt'), 'utf8');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.logLine, f.location, f.occurrences]), [
+    ['go-race', 2, {file:'/home/runner/work/demo/demo/tally/counter.go', line:14}, 2],
+    ['go-race', 22, {file:'/home/runner/work/demo/demo/report/log.go', line:31}, 1],
+    ['go-test', 44, null, 1],
+    ['go-test', 46, {file:'log_test.go', line:22}, 1],
+  ]);
+  assert.equal(report.findings[0].category, 'runtime');
+  assert.ok(report.findings[0].steps.includes('go test -race -run <TestName> -count=10 <package>'));
+  const output = cli(['analyze','-','--fail-on-findings','--json'], log);
+  assert.equal(output.status, 1);
+  assert.doesNotMatch(output.stdout + markdown(report), /0x00c0|Counter|TestAdd|empty report/);
+});
+
+test('Text about data races, other race detectors and an access without a header report nothing', () => {
+  const log = readFileSync(resolve('test/fixtures/go-race-notes.txt'), 'utf8');
+  assert.deepEqual(analyze(log).findings, []);
+});
+
+test('Go race frames skip the standard library, also on Windows and with -trimpath', () => {
+  const locate = (...frames) => analyze(['WARNING: DATA RACE', 'Write at 0x00c0000140a8 by main goroutine:',
+    ...frames.flatMap(([call, at]) => ['  ' + call, '      ' + at + ' +0x44']), '', 'Goroutine 7 (finished) created at:',
+    '  main.start()', '      /app/start.go:3 +0x8'].join('\r\n')).findings[0].location;
+  for (const library of [
+    ['runtime.mapassign_faststr()', '/usr/local/go/src/runtime/map_faststr.go:203'],
+    ['sync/atomic.AddInt64()', 'C:/Program Files/Go/src/sync/atomic/asm.s.go:9'],
+    ['encoding/json.(*Decoder).Decode()', 'encoding/json/stream.go:63'],
+  ]) assert.deepEqual(locate(library, ['main.main.func1()', '/work/demo/main.go:12']), {file:'/work/demo/main.go', line:12});
+  assert.deepEqual(locate(['example.invalid/runtime.Load()', '/go/src/example.invalid/runtime/load.go:5']),
+    {file:'/go/src/example.invalid/runtime/load.go', line:5});
+  assert.deepEqual(locate(['tally.Add()', '/home/dev/tally/add.go:8']), {file:'/home/dev/tally/add.go', line:8});
+  // Without any application frame, the library line is still better than none.
+  assert.deepEqual(locate(['runtime.racewrite()', '/usr/local/go/src/runtime/race.go:7']), {file:'/usr/local/go/src/runtime/race.go', line:7});
+});
+
+test('a race outside of a test replaces the generic package failure, and verbose tests keep their own line', () => {
+  const race = ['==================', 'WARNING: DATA RACE', 'Write at 0x00c0000140a8 by goroutine 8:', '  main.add()', '      /app/add.go:4 +0x44', '=================='];
+  assert.deepEqual(analyze([...race, 'testing: race detected outside of test execution', 'FAIL', 'FAIL\texample.invalid/demo\t0.021s', 'FAIL'].join('\n'))
+    .findings.map(f => f.id), ['go-race']);
+  const [, failed] = analyze([...race, '=== RUN   TestAdd', '    add_test.go:9: got 1, want 2', '    testing.go:1490: race detected during execution of test',
+    '--- FAIL: TestAdd (0.00s)'].join('\n')).findings;
+  assert.deepEqual(failed.location, {file:'add_test.go', line:9});
 });
 
 test('Go build paths with spaces need a directory or package header', () => {
