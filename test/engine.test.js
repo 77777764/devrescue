@@ -165,8 +165,27 @@ test('groups missing includes across compilers and keeps other diagnostics separ
  assert.equal(analyze('src/a.c:1:2: warning: ignored\napp.py:1:2: error: missing').recognized,false);
 });
 
+test('database diagnostics distinguish unique violations and deadlocks from migration and connection failures',()=>{
+ const logs=[
+  ['Error: connect ECONNREFUSED 127.0.0.1:5432','db-connect'],
+  ['ERROR: relation "demo_items" does not exist','db-migration'],
+  ['ERROR: duplicate key value violates unique constraint "demo_items_pkey"','db-unique'],
+  ['ERROR: deadlock detected','db-deadlock'],
+ ];
+ for(const [line,id] of logs) {
+  const finding=analyze(line).findings;
+  assert.deepEqual(finding.map(f=>f.id),[id]);
+  assert.equal(finding[0].category,'database');
+ }
+ const repeated=analyze([logs[2][0],logs[3][0],logs[2][0]].join('\n')).findings;
+ assert.deepEqual(repeated.map(f=>[f.id,f.occurrences]),[['db-unique',2],['db-deadlock',1]]);
+ for(const line of ['INFO: deadlock detection enabled','INFO: duplicate key check passed','INFO: listening on 127.0.0.1:5432']) {
+  assert.equal(analyze(line).recognized,false,line);
+ }
+});
+
 test('all supported rule families have executable fixtures',()=>{
- const samples=['npm error ERESOLVE','ERR_PNPM_OUTDATED_LOCKFILE','YN0028: The lockfile would have been modified','npm ci requires lock sync','Missing script: test','Cannot find module x','ModuleNotFoundError: No module named x','ImportError: cannot import name x','error TS1234: x','EADDRINUSE','ENOSPC','OOMKilled','EACCES','Cannot connect to the Docker daemon','exec format error','ERROR [builder 4/6] RUN npm ci','password authentication failed','relation "foo" does not exist','ECONNREFUSED 5432','ENOTFOUND','CERT_HAS_EXPIRED','CONFLICT (content)','FAILED tests/test_x.py::test_y - assert 1 == 2','FAIL test'];
+ const samples=['npm error ERESOLVE','ERR_PNPM_OUTDATED_LOCKFILE','YN0028: The lockfile would have been modified','npm ci requires lock sync','Missing script: test','Cannot find module x','ModuleNotFoundError: No module named x','ImportError: cannot import name x','error TS1234: x','EADDRINUSE','ENOSPC','OOMKilled','EACCES','Cannot connect to the Docker daemon','exec format error','ERROR [builder 4/6] RUN npm ci','password authentication failed','relation "foo" does not exist','ECONNREFUSED 5432','duplicate key value violates unique constraint','deadlock detected','ENOTFOUND','CERT_HAS_EXPIRED','CONFLICT (content)','FAILED tests/test_x.py::test_y - assert 1 == 2','FAIL test'];
  samples.push('src/main.cc:5:1: error: expected expression');
  samples.push('main.go:4:9: undefined: value', '--- FAIL: TestTotal', 'panic: runtime error: index out of range', '│ Error: Missing required argument');
  samples.push('error[E0308]: mismatched types\n --> src/main.rs:4:18', "thread 'main' panicked at src/main.rs:2:5:");
