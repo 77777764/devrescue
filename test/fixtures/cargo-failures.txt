@@ -1,0 +1,100 @@
+   Compiling test1 v0.1.0 (/home/runner/work/demo/test1)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.27s
+     Running unittests src/lib.rs (/home/runner/work/demo/target/debug/build/test1/19b1aff289faa7ce/out/test1-19b1aff289faa7ce.exe)
+
+running 3 tests
+test tests::fails_with_err ... FAILED
+test tests::adds ... FAILED
+test tests::in_thread ... FAILED
+
+failures:
+
+---- tests::fails_with_err stdout ----
+Error: "no"
+
+---- tests::adds stdout ----
+
+thread 'tests::adds' (22392) panicked at src/lib.rs:5:17:
+assertion `left == right` failed
+  left: -1
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- tests::in_thread stdout ----
+
+thread '<unnamed>' (8880) panicked at src/lib.rs:9:44:
+boom
+
+thread 'tests::in_thread' (23040) panicked at src/lib.rs:9:67:
+called `Result::unwrap()` on an `Err` value: Any { .. }
+
+
+failures:
+    tests::adds
+    tests::fails_with_err
+    tests::in_thread
+
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`
+   Compiling build1 v0.1.0 (/home/runner/work/demo/build1)
+error: failed to run custom build command for `build1 v0.1.0 (/home/runner/work/demo/build1)`
+
+Caused by:
+  process didn't exit successfully: `/home/runner/work/demo/target/debug/build/build1/6d24c440c4615f5b/out/build_script_build` (exit code: 101)
+  --- stderr
+
+  thread 'main' (23400) panicked at build.rs:1:13:
+  no compiler found
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+   Compiling bexit v0.1.0 (/home/runner/work/demo/bexit)
+error: failed to run custom build command for `bexit v0.1.0 (/home/runner/work/demo/bexit)`
+
+Caused by:
+  process didn't exit successfully: `/home/runner/work/demo/target/debug/build/bexit/91b9b4a93a4b75b6/out/build_script_build` (exit code: 2)
+  --- stdout
+  cargo:rerun-if-changed=build.rs
+
+  --- stderr
+  error: pkg-config not found
+   Compiling link1 v0.1.0 (/home/runner/work/demo/link1)
+error: linking with `link.exe` failed: exit code: 1120
+  |
+  = note: some arguments are omitted. use `--verbose` to show all linker arguments
+  = note: demo.o : error LNK2019: unresolved external symbol nowhere_to_be_found referenced in function main
+
+error: could not compile `link1` (bin "link1") due to 1 previous error
+error: failed to select a version for the requirement `okdep = "^2"`
+candidate versions found which didn't match: 0.1.0
+location searched: /home/runner/work/demo/okdep
+required by package `ver1 v0.1.0 (/home/runner/work/demo/ver1)`
+note: offline mode (via `--offline`) can sometimes cause surprising resolution failures
+help: if this error is too confusing you may wish to retry without `--offline`
+error: no matching package named `no-such-crate-for-this-test` found
+location searched: crates.io index
+required by package `crate1 v0.1.0 (/home/runner/work/demo/crate1)`
+note: offline mode (via `--offline`) can sometimes cause surprising resolution failures
+help: if this error is too confusing you may wish to retry without `--offline`
+error: cannot update the lock file /home/runner/work/demo/lock1/Cargo.lock because --locked was passed to prevent this
+help: to generate the lock file without accessing the network, remove the --locked flag and use --offline instead.
+error: unclosed table, expected `]`
+ --> Cargo.toml:5:14
+  |
+5 | [dependencies
+  |              ^
+error: unclosed table, expected `]`
+ --> ../badlib/Cargo.toml:5:14
+  |
+5 | [dependencies
+  |              ^
+error: failed to get `badlib` as a dependency of package `baddep v0.1.0 (/home/runner/work/demo/baddep)`
+
+Caused by:
+  failed to load source for dependency `badlib`
+
+Caused by:
+  unable to update /home/runner/work/demo/badlib
+error: failed to parse manifest at `/home/runner/work/demo/feat1/Cargo.toml`
+
+Caused by:
+  feature `a` includes `nofeature` which is neither a dependency nor another feature
