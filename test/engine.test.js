@@ -184,6 +184,12 @@ test('database diagnostics distinguish unique violations and deadlocks from migr
   assert.equal(finding[0].location,null,line);
   assert.doesNotMatch(JSON.stringify(finding),/demo_items|10\.0\.0\.7|app'|127\.0\.0\.1/);
  }
+ for (const diagnosis of ['deadlock detected', 'ECONNREFUSED 127.0.0.1:3306']) {
+  assert.deepEqual(analyze('src/migrate.js:12:4 '+diagnosis).findings[0].location,
+   {file:'src/migrate.js', line:12, column:4});
+ }
+ assert.deepEqual(analyze('ECONNREFUSED db.example.test:3306 at src/db.js:8:2').findings[0].location,
+  {file:'src/db.js', line:8, column:2});
  // Repeated connection retries and schema errors collapse into one item each.
  const retries=analyze([
   '2024-05-01T10:00:00.123Z Error: connect ECONNREFUSED 127.0.0.1:5432',
