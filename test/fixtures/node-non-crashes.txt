@@ -1,0 +1,22 @@
+$ npm test
+Docs: ERR_REQUIRE_ESM means that require() loaded an ES module.
+Handled: Error [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string
+TypeError: Cannot read properties of undefined (reading 'name')
+    at format (/home/runner/work/app/src/user.js:8:15)
+request failed, retrying in 2s
+{
+  name: 'RequestError',
+  code: 'ERR_UNHANDLED_REJECTION'
+}
+UnhandledPromiseRejection handling is set to strict
+src/app.js:3
+  port: 3000,,
+             ^
+
+1 warning
+src/app.js:7
+  let total = 1;
+      ^
+
+ErrorBoundary renders the fallback
+Error codes are listed in docs/errors.md

@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { analyze, compareLogs, redact, stripAnsi } from "./analyzer";
+import { analyze, compareLogs, redact, stripAnsi, toJSON } from "./analyzer";
 import { SAMPLES } from "./samples";
+import { translate } from "./preferences";
 
 // SAMPLES is indexed by display name, and tsconfig sets noUncheckedIndexedAccess,
 // so a raw index yields string | undefined. Keep the fallback in one place.
@@ -22,9 +23,43 @@ describe("analyzer", () => {
     const ts = r.findings.filter((f) => f.ruleId === "ts-diagnostic");
     expect(ts).toHaveLength(2);
     expect(ts.find((f) => f.location === "src/api/client.ts:42:7")?.occurrences).toBe(2);
+    expect(ts.find((f) => f.location === "src/api/client.ts:42:7")?.title).toBe(
+      "TypeScript error TS2322",
+    );
+    expect(ts.find((f) => f.location === "src/routes/home.tsx:12:3")?.title).toBe(
+      "TypeScript error TS2304",
+    );
     expect(ids(sample("Node / TypeScript build"))).toEqual(
       expect.arrayContaining(["npm-missing-script", "eaddrinuse", "oom"]),
     );
+  });
+  it("groups TypeScript diagnostics by error code and file path", () => {
+    const log = [
+      "src/api.ts(12,3): error TS2322: Type 'string' is not assignable to type 'number'.",
+      "src/api.ts(18,9): error TS2322: Type 'boolean' is not assignable to type 'number'.",
+      "src/api.ts(20,1): error TS2307: Cannot find module './missing'.",
+      "src/other.ts(4,2): error TS2322: Type 'string' is not assignable to type 'number'.",
+    ].join("\n");
+    const ts = analyze(log).findings.filter((f) => f.ruleId === "ts-diagnostic");
+    expect(ts).toHaveLength(3);
+    const grouped = ts.find((f) => f.location === "src/api.ts:12:3")!;
+    expect(grouped.title).toBe("TypeScript error TS2322");
+    expect(grouped.occurrences).toBe(2);
+    expect(grouped.evidence).toHaveLength(2);
+    expect(grouped.evidence[1]).toContain("Type 'boolean'");
+    expect(ts.find((f) => f.location === "src/api.ts:20:1")?.title).toBe("TypeScript error TS2307");
+    expect(ts.find((f) => f.location === "src/other.ts:4:2")?.occurrences).toBe(1);
+  });
+  it("does not export an arbitrary numeric string as a compiler code", () => {
+    const code = "TS" + "7".repeat(256);
+    const result = analyze(`app.ts(1,1): error ${code}: fixture`);
+    expect(toJSON(result)).not.toContain(code);
+  });
+  it("keeps the TypeScript error code when translating titles", () => {
+    expect(translate("TypeScript error TS2322", "pt")).toBe("Erro TypeScript TS2322");
+    expect(translate("TypeScript error TS2307", "en")).toBe("TypeScript error TS2307");
+    expect(translate("TypeScript compile error", "pt")).toBe("Erro de compilação TypeScript");
+    expect(translate("Other title", "pt")).toBe("Other title");
   });
   it("missing module supersedes traceback", () => {
     const i = ids(sample("Python service"));

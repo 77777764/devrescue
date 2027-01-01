@@ -1,0 +1,10 @@
+=== RUN   TestDocs
+    docs_test.go:9: WARNING: DATA RACE is printed by go test -race
+--- PASS: TestDocs (0.00s)
+PASS
+ok  	example.invalid/demo/docs	1.018s
+WARNING: DATA RACE
+See https://go.dev/doc/articles/race_detector for the report format.
+Write at 0x00c00001c0b8 by goroutine 8:
+WARNING: ThreadSanitizer: data race (pid=4012)
+info: race detector enabled, 0 races found
