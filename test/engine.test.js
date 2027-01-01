@@ -184,8 +184,30 @@ test('database diagnostics distinguish unique violations and deadlocks from migr
  }
 });
 
+test('network, DNS and certificate signatures report their own diagnostic hint',()=>{
+ const cases=[
+  ['Error: connect ECONNREFUSED 127.0.0.1:3000','net-connect'],
+  ['Error: connect ETIMEDOUT 203.0.113.7:443','net-timeout'],
+  ['getaddrinfo ENOTFOUND registry.example.invalid','dns'],
+  ["Error: self-signed certificate\n  code: 'SELF_SIGNED_CERT_IN_CHAIN'",'tls'],
+  ["Error: unable to verify the first certificate\n  code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE'",'tls'],
+  ['Error: certificate has expired\n  code: \'CERT_HAS_EXPIRED\'','tls'],
+ ];
+ for(const [log,id] of cases) {
+  const finding=analyze(log).findings;
+  assert.deepEqual(finding.map(f=>f.id),[id],log);
+  assert.equal(finding[0].category,'network');
+  assert.ok(finding[0].cause.length>0&&finding[0].steps.length>0,id);
+ }
+ assert.notEqual(analyze(cases[0][0]).findings[0].cause,analyze(cases[1][0]).findings[0].cause);
+ // A refused PostgreSQL connection keeps its database diagnosis.
+ assert.deepEqual(analyze('Error: connect ECONNREFUSED 127.0.0.1:5432').findings.map(f=>f.id),['db-connect']);
+ for(const line of ['INFO: connection refused counter 0','INFO: timeout setting applied']) {
+  assert.equal(analyze(line).recognized,false,line);
+ }
+});
 test('all supported rule families have executable fixtures',()=>{
- const samples=['npm error ERESOLVE','ERR_PNPM_OUTDATED_LOCKFILE','YN0028: The lockfile would have been modified','npm ci requires lock sync','Missing script: test','Cannot find module x','ModuleNotFoundError: No module named x','ImportError: cannot import name x','error TS1234: x','EADDRINUSE','ENOSPC','OOMKilled','EACCES','Cannot connect to the Docker daemon','exec format error','ERROR [builder 4/6] RUN npm ci','password authentication failed','relation "foo" does not exist','ECONNREFUSED 5432','duplicate key value violates unique constraint','deadlock detected','ENOTFOUND','CERT_HAS_EXPIRED','CONFLICT (content)','FAILED tests/test_x.py::test_y - assert 1 == 2','FAIL test'];
+ const samples=['npm error ERESOLVE','ERR_PNPM_OUTDATED_LOCKFILE','YN0028: The lockfile would have been modified','npm ci requires lock sync','Missing script: test','Cannot find module x','ModuleNotFoundError: No module named x','ImportError: cannot import name x','error TS1234: x','EADDRINUSE','ENOSPC','OOMKilled','EACCES','Cannot connect to the Docker daemon','exec format error','ERROR [builder 4/6] RUN npm ci','password authentication failed','relation "foo" does not exist','ECONNREFUSED 5432','duplicate key value violates unique constraint','deadlock detected','ENOTFOUND','CERT_HAS_EXPIRED','ECONNREFUSED 127.0.0.1:3000','ETIMEDOUT','CONFLICT (content)','FAILED tests/test_x.py::test_y - assert 1 == 2','FAIL test'];
  samples.push('src/main.cc:5:1: error: expected expression');
  samples.push('main.go:4:9: undefined: value', '--- FAIL: TestTotal', 'panic: runtime error: index out of range', 'WARNING: DATA RACE\nRead at 0x00c00001c0b8 by goroutine 7:', '│ Error: Missing required argument');
  samples.push('error[E0308]: mismatched types\n --> src/main.rs:4:18', "thread 'main' panicked at src/main.rs:2:5:");

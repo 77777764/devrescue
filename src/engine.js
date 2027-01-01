@@ -178,7 +178,9 @@ export const rules = [
   rule('db-unique', /\bduplicate key value violates unique constraint\b/i, 'Database unique constraint violation', 'The database rejected a duplicate value for a unique constraint.', ['Inspect the reported constraint and the values being written.', 'Review insert/update logic and idempotency; preserve the unique constraint.'], 'database'),
   rule('db-deadlock', /\bdeadlock detected\b/i, 'Database transaction deadlock', 'Transactions may hold locks that prevent each other from proceeding.', ['Inspect the involved transaction statements and lock ordering.', 'Keep transactions short and use a consistent lock acquisition order.'], 'database'),
   rule('dns', /\bENOTFOUND\b|\bEAI_AGAIN\b|Could not resolve host/i, 'DNS lookup failed', 'The host is invalid or the resolver/network is unavailable.', ['Verify the hostname and DNS from the same runner.', 'Retry only after checking transient network status.'], 'network'),
-  rule('tls', /CERT_HAS_EXPIRED|SELF_SIGNED_CERT|unable to verify the first certificate/i, 'TLS certificate verification failed', 'The certificate chain, system time or trusted CA configuration is incorrect.', ['Check certificate expiry and system clock.', 'Install the correct trusted CA; keep certificate verification enabled.'], 'network'),
+  rule('tls', /CERT_HAS_EXPIRED|SELF_SIGNED_CERT|UNABLE_TO_VERIFY_LEAF_SIGNATURE|unable to verify the first certificate/i, 'TLS certificate verification failed', 'The certificate chain, system time or trusted CA configuration is incorrect. A self-signed or internal CA certificate is not in the trust store.', ['Check certificate expiry, the chain and the system clock.', 'Install the correct trusted CA instead of disabling verification.'], 'network'),
+  rule('net-connect', /\bECONNREFUSED\b/, 'Network connection refused', 'The peer rejected the TCP connection: nothing is listening on that host and port, or a firewall answered for it.', ['Confirm the service is listening on the expected interface and port from the same host.', 'curl -v <url> and check the host, port and proxy settings used by the client.'], 'network'),
+  rule('net-timeout', /\bETIMEDOUT\b/, 'Network connection timed out', 'The peer did not answer before the client deadline, so a firewall, proxy, unresolvable route or a stalled service may be blocking the request.', ['Check egress rules, proxy settings and the target service health from the same host.', 'Retry once, then raise the client timeout only after the network path is confirmed.'], 'network'),
   rule('git-conflict', /CONFLICT \(|Merge conflict in|^<{7} /, 'Unresolved merge conflict', 'Git could not reconcile overlapping changes.', ['git status', 'Resolve conflict markers, review the combined behavior and rerun tests.'], 'git'),
   rule('pytest-failure', pytestFailed, 'pytest test failed', 'pytest reported a failing test. The linked line is the last traceback frame, where the test stopped; it is not necessarily the root cause.', ['Rerun only the failing test with -vv, for example pytest path/to/test_file.py::test_name -vv.', 'Inspect the values at the linked line and recent changes to the code under test.'], 'tests'),
   rule('test-failure', /^(?:FAIL\s|FAILED\s|AssertionError\b)|\bTests:\s+\d+ failed/, 'Test assertion failed', 'Expected and actual behavior differ; a failing test alone does not establish the root cause.', ['Run the reported test in isolation.', 'Inspect the assertion diff and recent code changes.'], 'tests'),
@@ -694,6 +696,9 @@ export function analyze(input) {
         if (msbuildSummary && findings.has(findingKey({id: r.id, location}))) continue;
       } else if (r.id === 'dotnet-test') {
         location = dotnetTestLocation(lines, i);
+      } else if (r.id === 'net-connect') {
+        // A refused PostgreSQL connection is explained by the database rule.
+        if (rules.find(x => x.id === 'db-connect').pattern.test(line)) continue;
       } else if (r.id === 'js-module') {
         // TS2307 says "Cannot find module" too; the typescript finding covers it.
         if (typescriptError.test(line)) continue;
