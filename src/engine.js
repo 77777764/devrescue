@@ -545,6 +545,8 @@ function endsGoFailure(lines, i, kind) {
   return lines[last] === 'FAIL';
 }
 
+const sourceLocationPattern = /(?:^|\s)([^\s():]+\.[A-Za-z0-9]+)(?:\((\d{1,9}),(\d{1,9})\)|:(\d{1,9})\b(?::(\d{1,9})\b)?)/;
+
 export function analyze(input) {
   if (BufferByteLength(input) > MAX_BYTES) throw new Error('Log exceeds 2 MiB; split it before analysis.');
   if (input.includes('\0') || /^\uFEFF?PK(?:\x03\x04|\x05\x06|\x07\x08)/.test(input)) throw new Error('Binary log.');
@@ -624,20 +626,20 @@ export function analyze(input) {
     if (py && (!pythonLocation || isPythonLibrary(pythonLocation.file) || !isPythonLibrary(py[1])))
       pythonLocation = {file: py[1], line: Number(py[2])};
     if (!line.trim() || line.endsWith('Traceback (most recent call last):')) pythonLocation = null;
-    const loc = line.match(/(?:^|\s)([^\s():]+\.[A-Za-z0-9]+)(?:\((\d{1,9}),(\d{1,9})\)|:(\d{1,9})\b(?::(\d{1,9})\b)?)/);
+    const loc = line.match(sourceLocationPattern);
     if (isNodeCrashSource(lines, i) || repeatsNodeCode(lines, i)) continue;
     let explained = false;
     for (const r of rules) {
       const match = r.pattern.exec(line);
       if (!match) continue;
+      // A dotted host after ECONNREFUSED looks like file:line. Keep any source
+      // reference elsewhere on the same line, including one after the endpoint.
+      const source = r.id === 'db-connect' && loc && /\bECONNREFUSED\s*$/i.test(line.slice(0, loc.index))
+        ? line.slice(loc.index + loc[0].length).match(sourceLocationPattern) : loc;
       const cpp = r.id === 'cpp-compiler' && match;
       let location = cpp ? {file: cpp[1], line: Number(cpp[2]), column: Number(cpp[3])}
-        : loc ? {file: loc[1], line: Number(loc[2] || loc[4]), column: Number(loc[3] || loc[5] || 1)} : (r.id.startsWith('python-') ? pythonLocation : null);
-      if (r.category === 'database') {
-        // "127.0.0.1:5432" is a host and port, not a source location. Without it,
-        // repeated connection retries collapse into one summary item.
-        location = null;
-      } else if (r.id === 'go-build') {
+        : source ? {file: source[1], line: Number(source[2] || source[4]), column: Number(source[3] || source[5] || 1)} : (r.id.startsWith('python-') ? pythonLocation : null);
+      if (r.id === 'go-build') {
         const header = /^# (\S+)(?: \[(\S+)\])?$/.exec(lines[i-1]);
         // Accept spaces in paths without treating prose before a bare filename as a path.
         if (match[1].includes(' ') && !/^\S*[\\/]/.test(match[1]) && !header) continue;
