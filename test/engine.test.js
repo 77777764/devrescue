@@ -165,16 +165,37 @@ test('groups missing includes across compilers and keeps other diagnostics separ
  assert.equal(analyze('src/a.c:1:2: warning: ignored\napp.py:1:2: error: missing').recognized,false);
 });
 
+test('database diagnostics distinguish unique violations and deadlocks from migration and connection failures',()=>{
+ const logs=[
+  ['Error: connect ECONNREFUSED 127.0.0.1:5432','db-connect'],
+  ['ERROR: relation "demo_items" does not exist','db-migration'],
+  ['ERROR: duplicate key value violates unique constraint "demo_items_pkey"','db-unique'],
+  ['ERROR: deadlock detected','db-deadlock'],
+ ];
+ for(const [line,id] of logs) {
+  const finding=analyze(line).findings;
+  assert.deepEqual(finding.map(f=>f.id),[id]);
+  assert.equal(finding[0].category,'database');
+ }
+ const repeated=analyze([logs[2][0],logs[3][0],logs[2][0]].join('\n')).findings;
+ assert.deepEqual(repeated.map(f=>[f.id,f.occurrences]),[['db-unique',2],['db-deadlock',1]]);
+ for(const line of ['INFO: deadlock detection enabled','INFO: duplicate key check passed','INFO: listening on 127.0.0.1:5432']) {
+  assert.equal(analyze(line).recognized,false,line);
+ }
+});
+
 test('all supported rule families have executable fixtures',()=>{
- const samples=['npm error ERESOLVE','ERR_PNPM_OUTDATED_LOCKFILE','YN0028: The lockfile would have been modified','npm ci requires lock sync','Missing script: test','Cannot find module x','ModuleNotFoundError: No module named x','ImportError: cannot import name x','error TS1234: x','EADDRINUSE','ENOSPC','OOMKilled','EACCES','Cannot connect to the Docker daemon','exec format error','ERROR [builder 4/6] RUN npm ci','password authentication failed','relation "foo" does not exist','ECONNREFUSED 5432','ENOTFOUND','CERT_HAS_EXPIRED','CONFLICT (content)','FAILED tests/test_x.py::test_y - assert 1 == 2','FAIL test'];
+ const samples=['npm error ERESOLVE','ERR_PNPM_OUTDATED_LOCKFILE','YN0028: The lockfile would have been modified','npm ci requires lock sync','Missing script: test','Cannot find module x','ModuleNotFoundError: No module named x','ImportError: cannot import name x','error TS1234: x','EADDRINUSE','ENOSPC','OOMKilled','EACCES','Cannot connect to the Docker daemon','exec format error','ERROR [builder 4/6] RUN npm ci','password authentication failed','relation "foo" does not exist','ECONNREFUSED 5432','duplicate key value violates unique constraint','deadlock detected','ENOTFOUND','CERT_HAS_EXPIRED','CONFLICT (content)','FAILED tests/test_x.py::test_y - assert 1 == 2','FAIL test'];
  samples.push('src/main.cc:5:1: error: expected expression');
- samples.push('main.go:4:9: undefined: value', '--- FAIL: TestTotal', 'panic: runtime error: index out of range', '│ Error: Missing required argument');
+ samples.push('main.go:4:9: undefined: value', '--- FAIL: TestTotal', 'panic: runtime error: index out of range', 'WARNING: DATA RACE\nRead at 0x00c00001c0b8 by goroutine 7:', '│ Error: Missing required argument');
  samples.push('error[E0308]: mismatched types\n --> src/main.rs:4:18', "thread 'main' panicked at src/main.rs:2:5:");
  samples.push('Program.cs(5,31): error CS1002: ; expected', '  Failed App.Tests.Total [1 ms]');
  samples.push('src/App.tsx:12:5: ERROR: Expected identifier');
  samples.push('  ● cart › adds items');
  samples.push('Main.java:3: error: cannot find symbol', '   > Could not find com.example:lib:1.0.', 'FAILURE: Build failed with an exception.');
  samples.push('Error: template: shop/templates/a.yaml:3:9: executing "x"', 'error: error validating "a.yaml": error validating data: x');
+ samples.push('  File "a.py", line 2, in f\nKeyError: 1', '  File "a.py", line 2\nSyntaxError: invalid syntax');
+ samples.push('Error [ERR_REQUIRE_ESM]: require() of ES Module x not supported.', 'UnhandledPromiseRejection: This error originated in a promise', '/app/a.js:1\nthrow error;\n^\n\nTypeError: x');
  assert.equal(samples.length,rules.length);samples.forEach((s,i)=>assert.ok(analyze(s).findings.some(f=>f.id===rules[i].id),rules[i].id));
 });
 test('unknown logs are not claimed healthy and oversized logs fail',()=>{
@@ -457,6 +478,54 @@ test('Passing Go tests, ordinary messages and other stack formats are not Go fai
   assert.equal(nextPackage.findings.find(f => f.id === 'go-test').location, null);
 });
 
+test('Node.js crashes are reported once, at the first application line', () => {
+  const report = analyze(readFileSync(resolve('test/fixtures/node-crashes.txt'), 'utf8'));
+  const app = '/home/runner/work/app/src/';
+  assert.deepEqual(report.findings.map(f => [f.id, f.title, f.location, f.logLine, f.occurrences]), [
+    ['node-exception', 'Uncaught TypeError', {file:app+'type.js', line:2, column:20}, 6, 1],
+    // The error comes from a dependency, and the application called it.
+    ['node-exception', 'Uncaught TypeError', {file:app+'library.js', line:3, column:5}, 24, 1],
+    // The stack of a syntax error does not contain the broken file.
+    ['node-exception', 'JavaScript syntax error', {file:app+'syntax.mjs', line:2, column:14}, 42, 1],
+    ['js-module', 'Module cannot be resolved', {file:app+'missing.js', line:2, column:1}, 61, 1],
+    ['js-module', 'Module cannot be resolved', null, 87, 1],
+    ['node-require-esm', 'ES module loaded with require()', {file:app+'esm.js', line:1, column:15}, 109, 1],
+    ['node-unhandled-rejection', 'Promise rejected without a handler', null, 122, 1],
+    ['node-unhandled-rejection', 'Promise rejected without a handler', {file:app+'job list.mjs', line:9, column:12}, 136, 1],
+    ['node-unhandled-rejection', 'Promise rejected without a handler', {file:app+'legacy.js', line:2, column:9}, 143, 1],
+    // A more specific rule explains this one.
+    ['port', 'Port is already occupied', null, 154, 1],
+  ]);
+  assert.ok(report.findings[2].steps.includes('node --check <file>'));
+  assert.ok(report.findings.filter(f => f.id.startsWith('node-')).every(f => f.category === 'runtime'));
+});
+
+test('handled errors, documentation and other caret output are not Node.js crashes', () => {
+  assert.deepEqual(analyze(readFileSync(resolve('test/fixtures/node-non-crashes.txt'), 'utf8')).findings, []);
+});
+
+test('Node.js crash names and messages stay out of the report, and Windows paths are found', () => {
+  const crash = (file, name) => `${file}:3\nthrow error;\n^\n\n${name}: customer 4711 is unknown\nsecond line\n    at find (${file}:3:7)\n    at node:internal/main/run_main_module:33:47\n`;
+  const [finding] = analyze(crash('/app/src/find.js', 'AcmeCustomerError')).findings;
+  assert.equal(finding.title, 'Node.js stopped on an uncaught error');
+  assert.deepEqual(finding.location, {file:'/app/src/find.js', line:3, column:7});
+  assert.doesNotMatch(JSON.stringify(finding), /Acme|4711/);
+  const windows = analyze(crash('C:\\app (1)\\src\\find.js', 'TypeError'));
+  assert.equal(windows.findings[0].location.line, 3);
+  // Two different errors at one place are two findings.
+  assert.equal(analyze(crash('/app/a.js', 'TypeError') + '\n' + crash('/app/a.js', 'RangeError')).findings.length, 2);
+  assert.equal(analyze(crash('/app/a.js', 'TypeError') + '\n' + crash('/app/a.js', 'TypeError')).findings[0].occurrences, 2);
+});
+
+test('an error code that Node.js prints again below its message is counted once', () => {
+  const error = "Error: connect ECONNREFUSED 127.0.0.1:5432\n    at TCPConnectWrap.afterConnect (node:net:1611:16) {\n  errno: -111,\n  code: 'ECONNREFUSED'\n}\n";
+  const once = analyze(error).findings;
+  assert.deepEqual(once.map(f => f.occurrences), once.map(() => 1));
+  assert.deepEqual(analyze(error + '\n' + error).findings.map(f => f.occurrences), once.map(() => 2));
+  // Without the message, the property is all there is.
+  assert.deepEqual(analyze("{\n  code: 'ERR_REQUIRE_ESM'\n}").findings.map(f => f.id), ['node-require-esm']);
+});
+
 test('Verbose subtests associate assertions with their own name across interleaved output', () => {
   const log = [
     '=== RUN   TestList/left',
@@ -473,6 +542,52 @@ test('Verbose subtests associate assertions with their own name across interleav
     '    --- FAIL: TestList/right (0.00s)',
   ].join('\n');
   assert.deepEqual(analyze(log).findings.map(f => f.location.line), [7, 11]);
+});
+
+test('Go data races link the application line of the access, and the raced test has no source of its own', () => {
+  const log = readFileSync(resolve('test/fixtures/go-race.txt'), 'utf8');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.logLine, f.location, f.occurrences]), [
+    ['go-race', 2, {file:'/home/runner/work/demo/demo/tally/counter.go', line:14}, 2],
+    ['go-race', 22, {file:'/home/runner/work/demo/demo/report/log.go', line:31}, 1],
+    ['go-test', 44, null, 1],
+    ['go-test', 46, {file:'log_test.go', line:22}, 1],
+  ]);
+  assert.equal(report.findings[0].category, 'runtime');
+  assert.ok(report.findings[0].steps.includes('go test -race -run <TestName> -count=10 <package>'));
+  const output = cli(['analyze','-','--fail-on-findings','--json'], log);
+  assert.equal(output.status, 1);
+  assert.doesNotMatch(output.stdout + markdown(report), /0x00c0|Counter|TestAdd|empty report/);
+});
+
+test('Text about data races, other race detectors and an access without a header report nothing', () => {
+  const log = readFileSync(resolve('test/fixtures/go-race-notes.txt'), 'utf8');
+  assert.deepEqual(analyze(log).findings, []);
+});
+
+test('Go race frames skip the standard library, also on Windows and with -trimpath', () => {
+  const locate = (...frames) => analyze(['WARNING: DATA RACE', 'Write at 0x00c0000140a8 by main goroutine:',
+    ...frames.flatMap(([call, at]) => ['  ' + call, '      ' + at + ' +0x44']), '', 'Goroutine 7 (finished) created at:',
+    '  main.start()', '      /app/start.go:3 +0x8'].join('\r\n')).findings[0].location;
+  for (const library of [
+    ['runtime.mapassign_faststr()', '/usr/local/go/src/runtime/map_faststr.go:203'],
+    ['sync/atomic.AddInt64()', 'C:/Program Files/Go/src/sync/atomic/asm.s.go:9'],
+    ['encoding/json.(*Decoder).Decode()', 'encoding/json/stream.go:63'],
+  ]) assert.deepEqual(locate(library, ['main.main.func1()', '/work/demo/main.go:12']), {file:'/work/demo/main.go', line:12});
+  assert.deepEqual(locate(['example.invalid/runtime.Load()', '/go/src/example.invalid/runtime/load.go:5']),
+    {file:'/go/src/example.invalid/runtime/load.go', line:5});
+  assert.deepEqual(locate(['tally.Add()', '/home/dev/tally/add.go:8']), {file:'/home/dev/tally/add.go', line:8});
+  // Without any application frame, the library line is still better than none.
+  assert.deepEqual(locate(['runtime.racewrite()', '/usr/local/go/src/runtime/race.go:7']), {file:'/usr/local/go/src/runtime/race.go', line:7});
+});
+
+test('a race outside of a test replaces the generic package failure, and verbose tests keep their own line', () => {
+  const race = ['==================', 'WARNING: DATA RACE', 'Write at 0x00c0000140a8 by goroutine 8:', '  main.add()', '      /app/add.go:4 +0x44', '=================='];
+  assert.deepEqual(analyze([...race, 'testing: race detected outside of test execution', 'FAIL', 'FAIL\texample.invalid/demo\t0.021s', 'FAIL'].join('\n'))
+    .findings.map(f => f.id), ['go-race']);
+  const [, failed] = analyze([...race, '=== RUN   TestAdd', '    add_test.go:9: got 1, want 2', '    testing.go:1490: race detected during execution of test',
+    '--- FAIL: TestAdd (0.00s)'].join('\n')).findings;
+  assert.deepEqual(failed.location, {file:'add_test.go', line:9});
 });
 
 test('Go build paths with spaces need a directory or package header', () => {
@@ -636,6 +751,83 @@ test('passing, xfailed and xpassed pytest runs report nothing', () => {
   assert.deepEqual(analyze('E   AssertionError: not in a summary\ntests/test_math.py:7: AssertionError').findings, []);
 });
 
+
+test('Python tracebacks, single and chained, are located at the deepest project frame', () => {
+  const log = readFileSync(resolve('test/fixtures/python-failures.txt'), 'utf8');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.title, f.location, f.occurrences]), [
+    ['python-key', 'Python key lookup failed', {file:'shop/settings.py', line:30}, 1],
+    ['python-key', 'Python key lookup failed', {file:'shop/export.py', line:8}, 2],
+    ['python-import', 'Python import is incompatible', {file:'shop/export.py', line:10}, 1],
+    ['python-import', 'Python import failed', {file:'shop/report.py', line:17}, 1],
+    ['python-syntax', 'Python syntax error', {file:'shop/broken.py', line:4}, 1],
+    ['python-module', 'Python module is unavailable', {file:'shop/plugins.py', line:9}, 1],
+    ['test-failure', 'Test assertion failed', {file:'tests/test_cart.py', line:14}, 1],
+    ['test-failure', 'Test assertion failed', {file:'tests/test_cart.py', line:19}, 1],
+  ]);
+  for (const f of report.findings) {
+    assert.match(log.split('\n')[f.logLine-1], /^\w+Error: /);
+    assert.equal(f.automaticFix, false);
+    assert.ok(f.steps.length);
+  }
+  const output = cli(['analyze','-','--format','sarif','--fail-on-findings'], log);
+  assert.equal(output.status, 1);
+  assert.doesNotMatch(output.stdout + JSON.stringify(report) + markdown(report),
+    /SHOP_ZONE|parquet|xlsx|fallback_writer|no usable writer|never closed|shop_extras|test_sum|20 != 30/);
+});
+
+test('Python frames in installed packages and the standard library are used only without a project frame', () => {
+  const trace = (...files) => analyze(['Traceback (most recent call last):',
+    ...files.map((file, i) => `  File "${file}", line ${i+1}, in f`), "KeyError: 'x'"].join('\n')).findings[0].location;
+  for (const library of [
+    '/usr/lib/python3.12/json/decoder.py', '/usr/lib/python3/dist-packages/yaml/__init__.py', '/opt/py/lib/python3.13t/enum.py',
+    '.venv/lib/python3.12/site-packages/click/core.py', '.venv\\Lib\\site-packages\\click\\core.py',
+    'C:\\hostedtoolcache\\windows\\Python\\3.12.7\\x64\\Lib\\json\\decoder.py', 'C:\\Python312\\Lib\\enum.py', '<frozen runpy>',
+  ]) {
+    assert.deepEqual(trace('app/main.py', library), {file:'app/main.py', line:1}, library);
+    assert.equal(trace(library, 'app/main.py', library).line, 2, library);
+    assert.equal(trace(library, library).line, 2, library);
+  }
+  for (const project of ['lib/python_tools/run.py', 'src/Lib/run.py', 'python/Lib/run.py', 'site-packages.py'])
+    assert.deepEqual(trace('app/main.py', project), {file:project, line:2}, project);
+});
+
+test('a new traceback does not reuse a frame of the one before it', () => {
+  const log = [
+    'Traceback (most recent call last):', '  File "app/first.py", line 3, in <module>', "KeyError: 'x'",
+    'ERROR Traceback (most recent call last):', '  File "/usr/lib/python3.12/runpy.py", line 88, in _run_code', "KeyError: 'y'",
+  ].join('\n');
+  assert.deepEqual(analyze(log).findings.map(f => f.location), [
+    {file:'app/first.py', line:3}, {file:'/usr/lib/python3.12/runpy.py', line:88},
+  ]);
+});
+
+test('a syntax error during pytest collection is located in the file that failed to parse', () => {
+  const log = [
+    '==================================== ERRORS ====================================',
+    '____________________ ERROR collecting tests/test_cart.py _____________________',
+    'tests/test_cart.py:1: in <module>',
+    '    import shop.broken',
+    'E     File "shop/broken.py", line 4',
+    'E       def run(',
+    'E              ^',
+    "E   SyntaxError: '(' was never closed",
+    '=========================== short test summary info ============================',
+    'ERROR tests/test_cart.py',
+  ].join('\n');
+  assert.deepEqual(analyze(log).findings.map(f => [f.id, f.location]), [['python-syntax', {file:'shop/broken.py', line:4}]]);
+});
+
+test('Python exception names without a traceback report nothing', () => {
+  const report = analyze(readFileSync(resolve('test/fixtures/python-non-failures.txt'), 'utf8'));
+  assert.equal(report.recognized, false);
+  assert.deepEqual(report.findings, []);
+});
+
+test('unittest keeps its failure count when no traceback was recognized', () => {
+  const log = 'Traceback (most recent call last):\n  File "tests/test_cart.py", line 9, in test_total\nValueError: x\n\nFAILED (errors=1)';
+  assert.deepEqual(analyze(log).findings.map(f => [f.id, f.location]), [['test-failure', null]]);
+});
 
 test('pytest matches repeated test names by module, regardless of summary order', () => {
   const log = [
@@ -1130,4 +1322,46 @@ test('distinct TypeScript codes on one line keep separate counts and hints', () 
     ['TypeScript error TS2339', 1],
   ]);
   assert.deepEqual(compare(analyze(assignment), after).added.map(f => f.title), ['TypeScript error TS2339']);
+});
+
+test('Docker build summaries distinguish missing inputs and storage exhaustion', () => {
+  const cases = [
+    ['ERROR: failed to solve: failed to compute cache key: failed to calculate checksum of ref demo: "/package.json": not found', /source.*missing/i, /build context|dockerignore/i],
+    ['COPY failed: file not found in build context or excluded by .dockerignore: stat package.json: file does not exist', /source.*missing/i, /build context|dockerignore/i],
+    ['ERROR: failed to solve: failed to copy files: write /tmp/demo: no space left on device', /storage/i, /disk|storage/i],
+    ['#8 ERROR: failed to write layer: no space left on device', /storage/i, /disk|storage/i],
+    ['failed to solve: rpc error: code = Unknown desc = failed to read dockerfile', /Docker build stage failed/i, /stage|Dockerfile/i],
+    ["The command '/bin/sh -c make' returned a non-zero code: 2", /Docker build stage failed/i, /stage|Dockerfile/i],
+  ];
+  for (const [line, title, steps] of cases) {
+    const report = analyze('Unrelated progress\n' + line);
+    const finding = report.findings.find(f => f.id === 'docker-build');
+    assert.ok(finding, line);
+    assert.match(finding.title, title);
+    assert.match(finding.steps.join(' '), steps);
+    assert.equal(finding.logLine, 2);
+    assert.equal(finding.automaticFix, false);
+    assert.ok(!JSON.stringify(report).includes('/tmp/demo'));
+  }
+  const stage = analyze('ERROR [builder 2/4] COPY package.json .\nERROR: failed to solve: failed to calculate checksum of ref demo: "/package.json": not found');
+  const findings = stage.findings.filter(f => f.id === 'docker-build');
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].occurrences, 2);
+  assert.match(findings[0].title, /source.*missing/i);
+  assert.equal(findings[0].logLine, 1);
+});
+
+test('Docker build diagnostics do not treat a non-Docker error or normal instruction as a failed build', () => {
+  for (const line of [
+    'solver: failed to solve the equation',
+    '#7 [builder 2/4] RUN echo "failed to solve: demo"',
+    '#8 [builder 3/4] COPY package.json .',
+    'write /tmp/demo: no space left on device',
+    'process exited with exit code 137',
+    'COPY completed: file not found in optional manifest was ignored',
+  ]) assert.ok(!analyze(line).findings.some(f => f.id === 'docker-build'), line);
+  const killed = analyze('ERROR: failed to solve: process "/bin/sh -c make" did not complete successfully: exit code: 137').findings.find(f => f.id === 'docker-build');
+  assert.match(killed.title, /killed.*exit 137/i);
+  assert.doesNotMatch(killed.title, /OOM/i);
+  assert.match(killed.cause, /may|possible|commonly/i);
 });

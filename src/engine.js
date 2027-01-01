@@ -81,7 +81,12 @@ const goTest = /^[ \t]*--- FAIL: ((?:Test|Example|Benchmark|Fuzz)(?![a-z])\S*)(?
 const pytestFailed = /^FAILED\s+((?:[A-Za-z]:)?[^\s:][^:]*\.py)::(.+?)(?: - .*)?$/;
 const pytestHeader = /^_{3,} (\S(?:.*\S)?) _{3,}$/;
 const pytestFrame = /^((?:[A-Za-z]:)?[^\s:][^:]*\.py):([1-9]\d{0,8}): ?(?:in \S+|[A-Za-z_][\w.]*)?[ \t]*$/;
+const pythonFrame = /File "([^"]+)", line (\d{1,9})\b/;
 const goFrame = /^[ \t]+((?:[A-Za-z]:)?[^\s:][^:]*\.go):([1-9]\d{0,8})(?: \+0x[\da-f]+)?$/;
+// The race detector prints two accesses, each with a "pkg.Func()" line and its source
+// line, and then where the goroutines started. The test that raced only gets goRaceNote.
+const goRaceAccess = /^(?:Write|Read|Previous write|Previous read) at 0x[\da-f]+ by (?:main goroutine|goroutine \d+)(?: \[[^\]]*\])?:$/;
+const goRaceNote = /^[ \t]+testing\.go:\d{1,9}: race detected during execution of test$/;
 const typescriptError = /error (TS\d{1,5}):/;
 // Jest prints a "● suite › test" block per failure; Vitest prints " FAIL  file > suite > test"
 // or, for a file that failed to load, " FAIL  file [ file ]".
@@ -128,6 +133,10 @@ const csharpError = /^\s*(?:\d{1,4}>)?((?:[A-Za-z]:)?[^\s:(][^:(]*\.cs)\(([1-9]\
 const dotnetResult = /^\s*(?:Passed|Failed|Skipped) \S.* \[(?:< ?)?\d[^\]\n]{0,30}\]$/;
 const dotnetFailed = /^\s*Failed \S.* \[(?:< ?)?\d[^\]\n]{0,30}\]$/;
 const dotnetFrame = /^\s*at .+ in ((?:[A-Za-z]:)?[^:\n]*\.cs):line ([1-9]\d{0,8})$/;
+// "TypeError: message", "Error [ERR_X]: message" or a class that is named like an error.
+const nodeError = /^((?:[A-Za-z_$][\w$]*)?(?:Error|Exception))(?: \[[\w.]+\])?(?:: |$)/;
+// Node.js 14 and older only print a warning. Newer versions print the rejected error, or this name for other values.
+const nodeRejection = new RegExp(String.raw`^(?:\(node:\d+\) )?\[?UnhandledPromiseRejection(?:Warning)?: |${nodeError.source}`);
 // esbuild prints "✘ [ERROR] message" (X without Unicode), then an indented
 // "file:line:col:" line; Vite's esbuild transform prints "file:line:col: ERROR: message".
 const esbuildError = /^\s*(?:✘|X) \[ERROR\] (?!Could not resolve\b)\S|^((?:[A-Za-z]:)?[^\s:][^:\n]*\.(?:[cm]?[jt]sx?|vue|svelte|css|scss|sass|less)):([1-9]\d{0,8}):(\d{1,9}): ERROR: \S/;
@@ -142,7 +151,7 @@ export const rules = [
   rule('npm-script', /Missing script:/i, 'Requested npm script is absent', 'The requested script is not defined in this package.', ['npm run', 'Check the working directory and define or select the intended script.'], 'dependencies'),
   rule('js-module', /Cannot find module|ERR_MODULE_NOT_FOUND|Module not found.{0,512}(?:resolve|find)|\[vite\]: Rollup failed to resolve import\b|^\s*(?:✘|X) \[ERROR\] Could not resolve\b/i, 'Module cannot be resolved', 'A dependency, path, filename case or build output may be missing.', ['Check the exact import and filename case.', 'Restore dependencies using the committed lockfile and correct package manager.'], 'dependencies'),
   rule('python-module', /ModuleNotFoundError: No module named/i, 'Python module is unavailable', 'The active interpreter cannot import this module. Import names can differ from distribution names.', ['python -m pip --version', 'Activate the project virtual environment, then install its declared requirements.'], 'dependencies'),
-  rule('python-import', /ImportError: cannot import name/i, 'Python import is incompatible', 'Possible circular import, renamed symbol or incompatible installed version.', ['Inspect the importing file and installed version.', 'Compare declared requirements with the environment.'], 'dependencies'),
+  rule('python-import', /ImportError: cannot import name|^ImportError(?::|$)/i, 'Python import is incompatible', 'Possible circular import, renamed symbol or incompatible installed version.', ['Inspect the importing file and installed version.', 'Compare declared requirements with the environment.'], 'dependencies'),
   rule('typescript', typescriptError, 'TypeScript compilation failed', 'The compiler diagnostic identifies the constraint that failed.', ['npx tsc --noEmit', 'Use the diagnostic and source location to update the type or implementation; rerun tests.'], 'build'),
   rule('port', /EADDRINUSE|address already in use/i, 'Port is already occupied', 'Another process is listening on the requested address.', ['Find the port owner using your OS process tools.', 'Stop the known process or choose an unused port; do not kill arbitrary processes.']),
   rule('disk', /ENOSPC|no space left on device/i, 'Disk space or watcher limit exhausted', 'ENOSPC can mean disk capacity, inodes, or a file watcher quota.', ['df -h', 'df -i', 'Check watcher limits and generated files before deleting anything.']),
@@ -150,10 +159,12 @@ export const rules = [
   rule('permission', /EACCES|permission denied/i, 'Access was denied', 'The process lacks access to a path or socket.', ['Check the reported path, owner and current user.', 'Fix the specific permission; avoid sudo installs and chmod 777.']),
   rule('docker', /Cannot connect to the Docker daemon|docker daemon is not running/i, 'Docker daemon is unavailable', 'Docker is stopped or the configured context/socket is wrong.', ['docker context show', 'docker info', 'Start Docker and check the selected context.'], 'containers'),
   rule('docker-platform', /no matching manifest for|exec format error/i, 'Container architecture mismatch', 'The image or executable may target another OS/CPU.', ['docker version', 'Inspect image architecture and build for the target platform.'], 'containers'),
-  rule('docker-build', /\bERROR\s+\[[^\]\r\n]{1,120}\]\s+(?:RUN|COPY|ADD)\b|executor failed running\b|process\s+"[^"\r\n]{1,512}"\s+did not complete successfully:\s+exit code:\s*[1-9]\d*|The command '.{1,512}' returned a non-zero code:\s*[1-9]\d*/i, 'Docker build stage failed', 'A Dockerfile build stage exited non-zero (exit 1 = command error, 127 = command not found in base image, 137 = OOM killed).', ['docker build --progress=plain --target <stage> .', 'Review the failing Dockerfile stage, base image tools, and preceding build output before rebuilding.'], 'containers'),
+  rule('docker-build', /\bERROR\s+\[[^\]\r\n]{1,120}\]\s+(?:RUN|COPY|ADD)\b|executor failed running\b|process\s+"[^"\r\n]{1,512}"\s+did not complete successfully:\s+exit code:\s*[1-9]\d*|The command '.{1,512}' returned a non-zero code:\s*[1-9]\d*|^(?:#\d+\s+)?(?:ERROR:\s*)?failed to solve(?: with frontend [^:\r\n]{1,120})?:\s+\S|^COPY failed:\s+(?:file not found|.+(?:no such file or directory|file does not exist))|^#\d+\s+ERROR:\s+.*no space left on device/i, 'Docker build stage failed', 'Docker reported a failed build step or solve. Review the failing instruction and preceding output; a non-zero exit alone does not establish its cause.', ['docker build --progress=plain --target <stage> .', 'Review the failing Dockerfile stage, base image tools, and preceding build output before rebuilding.'], 'containers'),
   rule('db-auth', /password authentication failed|SQLSTATE\W*28P01/i, 'Database authentication failed', 'The server rejected the database identity.', ['Check server-side secret configuration and username.', 'Never put database credentials in browser code or logs.'], 'database'),
   rule('db-migration', /relation .{1,512} does not exist|SQLSTATE\W*42P01|P3009|P3018/i, 'Schema or migration state mismatch', 'The connected database may lack a required relation or have a failed migration.', ['Check the target database and migration status.', 'Back up data and review pending migrations before applying them.'], 'database'),
   rule('db-connect', /ECONNREFUSED.{0,512}5432|could not connect to server|remaining connection slots|too many clients/i, 'Database connection unavailable', 'Check database reachability, firewall, pool limits and server state.', ['Verify the server and TLS settings from the backend host.', 'Inspect pool usage and network rules without opening public access.'], 'database'),
+  rule('db-unique', /\bduplicate key value violates unique constraint\b/i, 'Database unique constraint violation', 'The database rejected a duplicate value for a unique constraint.', ['Inspect the reported constraint and the values being written.', 'Review insert/update logic and idempotency; preserve the unique constraint.'], 'database'),
+  rule('db-deadlock', /\bdeadlock detected\b/i, 'Database transaction deadlock', 'Transactions may hold locks that prevent each other from proceeding.', ['Inspect the involved transaction statements and lock ordering.', 'Keep transactions short and use a consistent lock acquisition order.'], 'database'),
   rule('dns', /\bENOTFOUND\b|\bEAI_AGAIN\b|Could not resolve host/i, 'DNS lookup failed', 'The host is invalid or the resolver/network is unavailable.', ['Verify the hostname and DNS from the same runner.', 'Retry only after checking transient network status.'], 'network'),
   rule('tls', /CERT_HAS_EXPIRED|SELF_SIGNED_CERT|unable to verify the first certificate/i, 'TLS certificate verification failed', 'The certificate chain, system time or trusted CA configuration is incorrect.', ['Check certificate expiry and system clock.', 'Install the correct trusted CA; keep certificate verification enabled.'], 'network'),
   rule('git-conflict', /CONFLICT \(|Merge conflict in|^<{7} /, 'Unresolved merge conflict', 'Git could not reconcile overlapping changes.', ['git status', 'Resolve conflict markers, review the combined behavior and rerun tests.'], 'git'),
@@ -163,6 +174,7 @@ export const rules = [
   rule('go-build', /^((?:[A-Za-z]:)?[^\s:][^:\t]*\.go):([1-9]\d{0,8}):([1-9]\d{0,8}):[ \t]+(?!(?:warning|note|info):)\S/, 'Go build diagnostic', 'Later compiler errors can follow from the first diagnostic.', ['Check the names and types at the reported file, line and column against their declarations.', 'go build <package>'], 'build'),
   rule('go-test', goTest, 'Go test failed', 'Go reported a failing test or subtest.', ['Review the assertion and the test input at the reported line.', 'go test -run <TestName> -v <package>'], 'tests'),
   rule('go-panic', /^panic: \S/, 'Go panic', 'A panic interrupted the running goroutine.', ['Inspect the first application frame and the values passed to that call.', 'Reproduce the panic locally with the same input and Go version.'], 'runtime'),
+  rule('go-race', /^WARNING: DATA RACE$/, 'Go data race', 'Two goroutines used the same memory without synchronization, and at least one of them wrote to it. The linked line is one of the two accesses.', ['Compare both stacks in the report and guard the shared value with a mutex, a channel or sync/atomic.', 'go test -race -run <TestName> -count=10 <package>'], 'runtime'),
   rule('terraform', terraformError, 'Terraform command failed', 'Terraform reported a configuration, plan, apply or provider error. The linked line points to the reported .tf block when present.', ['terraform validate', 'Inspect the reported .tf file and line, then rerun terraform plan before applying changes.'], 'infrastructure'),
   rule('rust-compiler', rustError, 'Rust compilation failed', 'rustc rejected the code at the reported location. Later errors can follow from the first one.', ['cargo check', 'Fix the first error at the reported location, then rebuild.'], 'build'),
   rule('rust-panic', rustPanic, 'Rust panic', 'A Rust thread panicked at the reported location; under cargo test, the test running on that thread failed.', ['Rerun with RUST_BACKTRACE=1 to print the call stack, for example RUST_BACKTRACE=1 cargo test <test_name>.', 'Inspect the values used at the reported line.'], 'runtime'),
@@ -175,6 +187,12 @@ export const rules = [
   rule('jvm-build-failed', jvmBuildFailed, 'Java build failed', 'The build tool reported a failure without a compiler or dependency error that DevRescue recognizes.', ['Read the "What went wrong" section (Gradle) or the first [ERROR] lines (Maven) above this line.', 'Rerun with --stacktrace (Gradle) or -e (Maven) to see the full cause.'], 'build'),
   rule('helm-template', helmTemplate, 'Helm template failed to render', 'A Helm template could not be rendered at the reported location, often because a value it reads is missing or has another type.', ['helm template <chart> --debug', 'Check the value the template reads at the reported line; set it in values.yaml, or guard it with default or required.'], 'infrastructure'),
   rule('kubernetes-manifest', kubernetesManifest, 'Kubernetes manifest is invalid', 'kubectl or Helm rejected a manifest that does not parse as YAML or does not match the API schema.', ['kubectl apply --dry-run=server -f <manifest>', 'Compare the reported field with the API schema, for example kubectl explain deployment.spec.template.spec.containers.'], 'infrastructure'),
+  rule('python-key', /^KeyError(?::|$)/, 'Python key lookup failed', 'A lookup used a key that the mapping does not have. The linked line is the last project frame of the traceback.', ['Inspect the mapping at the linked line and where its keys are set.', 'For os.environ, check that the variable is set where the command runs.'], 'runtime'),
+  rule('python-syntax', /^(?:E +)?SyntaxError(?::|$)/, 'Python syntax error', 'The interpreter could not parse the code. The mistake can be just before the linked line, or the syntax may need a newer Python version.', ['python --version', 'python -m py_compile path/to/file.py'], 'build'),
+  rule('node-require-esm', /\bError \[ERR_REQUIRE_(?:ESM|ASYNC_MODULE)\]: |^\s+code: 'ERR_REQUIRE_(?:ESM|ASYNC_MODULE)',?$/, 'ES module loaded with require()', 'CommonJS code called require() on an ES module that this Node.js version cannot load that way. Modules with top-level await always need import().', ['Use await import() at the reported line, or convert the calling file to an ES module.', 'node --version', 'Node.js 20.19, 22.12 and later can require most ES modules; compare the version in CI with the local one.'], 'runtime'),
+  // Last, so that a more specific rule can explain the same line.
+  rule('node-unhandled-rejection', nodeRejection, 'Promise rejected without a handler', 'An async function threw, or a promise was rejected, and no code handled it. Node.js 15 and later stop the process.', ['Await the promise inside try/catch, or add .catch() to it, starting at the reported line when present.', 'node --trace-uncaught <script>'], 'runtime'),
+  rule('node-exception', nodeError, 'Node.js stopped on an uncaught error', 'No code caught the error, so the process ended. The linked line is the first one of the stack outside node_modules when present.', ['Inspect the values used at the reported line.', 'Reproduce the error locally with the same input and Node.js version.'], 'runtime'),
 ];
 const omittedPath = '[path omitted]';
 const privateKeys = new WeakMap();
@@ -184,7 +202,7 @@ function exportPath(name) {
 }
 function findingKey({id, location, title}) {
   const parts = [id, location?.file, location?.line];
-  if (id === 'typescript') parts.push(title);
+  if (id === 'typescript' || id === 'node-exception') parts.push(title);
   return JSON.stringify(parts);
 }
 function exportFinding([key, finding]) {
@@ -202,6 +220,20 @@ function comparisonKey(finding) {
   return key;
 }
 function dockerBuildDetails(line, base) {
+  if (/no space left on device/i.test(line)) {
+    return {
+      title: 'Docker build storage exhausted',
+      cause: 'The build failed while writing data. Docker storage, the build cache, filesystem space or inodes may be exhausted.',
+      steps: ['Inspect Docker storage with docker system df and check available disk space and inodes on the builder.', 'Review what is consuming space before deleting or pruning anything.'],
+    };
+  }
+  if (/^COPY failed:.*(?:file not found|no such file or directory|file does not exist)|failed to (?:calculate checksum|compute cache key).*?(?:not found|no such file or directory)/i.test(line)) {
+    return {
+      title: 'Docker build source missing',
+      cause: 'Docker could not find an input referenced by its build context or COPY instruction.',
+      steps: ['Verify the selected build context, COPY source path and filename case.', 'Check whether .dockerignore excludes the required file; review the reported instruction before rebuilding.'],
+    };
+  }
   if (/(?:exit|non-zero) code:?\s*127\b/i.test(line)) {
     return {
       title: 'Docker build command not found (exit 127)',
@@ -214,8 +246,8 @@ function dockerBuildDetails(line, base) {
   }
   if (/(?:exit|non-zero) code:?\s*137\b/i.test(line)) {
     return {
-      title: 'Docker build stage killed by OOM (exit 137)',
-      cause: 'A Dockerfile stage exited with code 137 (SIGKILL), commonly because the build step exceeded the container or runner memory limit.',
+      title: 'Docker build stage killed (exit 137)',
+      cause: 'A Dockerfile stage exited with code 137 (SIGKILL). Memory pressure is a common possibility, but a manual kill or other runner termination may also explain it.',
       steps: [
         'docker build --progress=plain --target <stage> .',
         'Inspect Docker daemon or CI runner memory limits and reduce parallel compiler/bundler jobs before raising memory.',
@@ -284,7 +316,27 @@ function jestFileHasBlocks(lines, i) {
   }
   return false;
 }
+// Installed packages, the standard library and frames without a source file,
+// such as "<frozen importlib._bootstrap>", are not project code.
+function isPythonLibrary(file) {
+  if (file.startsWith('<')) return true;
+  const dirs = file.split(/[\\/]/).slice(0, -1);
+  if (dirs.some((dir, i) => /^(?:site|dist)-packages$/.test(dir) ||
+      (/^lib(?:64)?$/.test(dir) && /^python\d[\d.]*t?$/.test(dirs[i+1])))) return true;
+  // Windows keeps the standard library in C:\...\Python312\Lib.
+  const python = /^[A-Za-z]:$/.test(dirs[0]) ? dirs.findIndex(dir => /^Python[\d.]*$/.test(dir)) : -1;
+  return python !== -1 && dirs.includes('Lib', python);
+}
+function pythonImportDetails(line, base) {
+  if (/cannot import name/i.test(line)) return base;
+  return {
+    title: 'Python import failed',
+    cause: 'The module was found, but loading it failed, for example on a relative import outside a package or a missing shared library.',
+    steps: ['Run the code as a module from the project root, for example python -m package.module, if it uses relative imports.', ...base.steps],
+  };
+}
 function goTestLocation(line) {
+  if (goRaceNote.test(line)) return null;
   const m = /^[ \t]+((?:[A-Za-z]:)?[^\s:][^:\t]*\.go):([1-9]\d{0,8}):(?:\s|$)/.exec(line);
   return m && {file: m[1], line: Number(m[2])};
 }
@@ -308,6 +360,85 @@ function goPanicLocation(lines, i) {
       return {file: frame[1], line: Number(frame[2])};
   }
   return null;
+}
+
+// A frame of the standard library lies in "src/<import path>/", or in "<import path>/"
+// with -trimpath. Its import path has no dot in the first element.
+function goLibraryFrame(call, file) {
+  const path = /^\s*((?:[^\s/]+\/)*[^\s/.]+)\./.exec(call)?.[1];
+  if (!path || path === 'main' || path.split('/')[0].includes('.')) return false;
+  const dir = file.replace(/\\/g, '/').split('/').slice(0, -1).join('/');
+  return dir === path || dir.endsWith('/src/' + path);
+}
+// The first application frame of the reported access, or else of the previous one.
+// Undefined when no access follows the header, so the line is only text.
+function goRaceLocation(lines, i) {
+  if (!goRaceAccess.test(lines[i+1])) return undefined;
+  let first = null;
+  for (let n = i + 1; n < lines.length && n <= i + 400; n++) {
+    if (goRaceAccess.test(lines[n]) || lines[n] === '') continue;
+    if (!/^ {2}\S/.test(lines[n])) break;
+    const frame = goFrame.exec(lines[n+1]);
+    if (!frame) continue;
+    const location = {file: frame[1], line: Number(frame[2])};
+    if (!goLibraryFrame(lines[n], frame[1])) return location;
+    first ??= location;
+    n++;
+  }
+  return first;
+}
+
+// Node.js prints an uncaught error below "file:line", the source line, a caret and an empty line.
+function nodeCrashHeader(lines, i) {
+  if (lines[i-1] !== '' || !/^[ \t]*\^+$/.test(lines[i-2] ?? '')) return null;
+  const header = /^(\S.*):([1-9]\d{0,8})$/.exec(lines[i-4] ?? '');
+  return header && {source: header[1], file: nodeFile(header[1]), line: Number(header[2]), column: lines[i-2].indexOf('^') + 1};
+}
+// The source line can name an error too, as in "throw new ERR_MODULE_NOT_FOUND(".
+function isNodeCrashSource(lines, i) {
+  return /^[ \t]*\^+$/.test(lines[i+1] ?? '') && nodeError.test(lines[i+3] ?? '') && nodeCrashHeader(lines, i + 3) !== null;
+}
+// The path of a file on disk, also from a file:// URL. Null for node:internal, <anonymous> and the like.
+function nodeFile(path) {
+  if (path.startsWith('file:///')) {
+    path = path.slice(/^file:\/\/\/[A-Za-z]:/.test(path) ? 8 : 7);
+    try { path = decodeURIComponent(path); } catch { /* A stray % belongs to the name. */ }
+  }
+  return /^(?:\/|[A-Za-z]:[\\/])/.test(path) ? path : null;
+}
+// The first frame outside Node.js and node_modules in the stack of the error on line i.
+function nodeStackLocation(lines, i) {
+  let inStack = false;
+  for (let n = i + 1; n < lines.length && n <= i + 60 && lines[n] !== ''; n++) {
+    if (!/^\s+at /.test(lines[n])) {
+      // The message can continue on the next lines, and "Require stack:" can follow it.
+      if (inStack) break;
+      continue;
+    }
+    inStack = true;
+    // The properties of the error follow the last frame in braces.
+    const at = /:([1-9]\d{0,8}):([1-9]\d{0,8})(\)?)(?: \{)?$/.exec(lines[n]);
+    if (!at) continue;
+    const frame = lines[n].slice(0, at.index).replace(/^\s+at (?:async )?/, '');
+    const open = at[3] ? frame.search(/ \((?:file:\/\/\/|\/|[A-Za-z]:[\\/])/) : -1;
+    const file = nodeFile(open < 0 ? frame : frame.slice(open + 2));
+    if (file && !/[\\/]node_modules[\\/]/.test(file)) return {file, line: Number(at[1]), column: Number(at[2])};
+  }
+  return null;
+}
+// A printed error ends with its properties. Its code is often part of the message too.
+function repeatsNodeCode(lines, i) {
+  const code = /^\s+code: '([A-Z][A-Z\d_]{2,60})',?$/.exec(lines[i])?.[1];
+  if (!code) return false;
+  for (let n = i - 1; n >= 0 && n >= i - 60 && lines[n] !== ''; n--)
+    if (lines[n].includes(code)) return true;
+  return false;
+}
+function nodeExceptionDetails(name, base) {
+  if (name === 'SyntaxError') return {...base, title: 'JavaScript syntax error', cause: 'Node.js could not parse the code at the reported line.',
+    steps: ['node --check <file>', 'Compare the Node.js version with the syntax that the file uses.']};
+  // Other names can come from the project, so they stay out of the report.
+  return /^(?:Type|Reference|Range|URI|Eval)Error$/.test(name) ? {...base, title: `Uncaught ${name}`} : base;
 }
 
 // Box-drawing "│ Error:" is unambiguously Terraform/OpenTofu, even without a
@@ -443,10 +574,14 @@ export function analyze(input) {
         pytestSection.location = {file: frame[1], line: Number(frame[2])};
       }
     }
-    const py = line.match(/File "([^"]+)", line (\d{1,9})\b/);
-    if (py) pythonLocation = {file: py[1], line: Number(py[2])};
-    if (!line.trim()) pythonLocation = null;
+    // Keep the deepest project frame, or the deepest frame when all are library code.
+    const py = pythonFrame.exec(line);
+    if (py && (!pythonLocation || isPythonLibrary(pythonLocation.file) || !isPythonLibrary(py[1])))
+      pythonLocation = {file: py[1], line: Number(py[2])};
+    if (!line.trim() || line.endsWith('Traceback (most recent call last):')) pythonLocation = null;
     const loc = line.match(/(?:^|\s)([^\s():]+\.[A-Za-z0-9]+)(?:\((\d{1,9}),(\d{1,9})\)|:(\d{1,9})\b(?::(\d{1,9})\b)?)/);
+    if (isNodeCrashSource(lines, i) || repeatsNodeCode(lines, i)) continue;
+    let explained = false;
     for (const r of rules) {
       const match = r.pattern.exec(line);
       if (!match) continue;
@@ -478,6 +613,7 @@ export function analyze(input) {
         // Both t.Log and t.Error print source lines. Prefer the last one, as in verbose mode.
         location = goLocations.get(match[1]) || null;
         for (let j = i + 1; j < lines.length; j++) {
+          if (goRaceNote.test(lines[j])) continue;
           const frame = goTestLocation(lines[j]);
           if (!frame) break;
           location = frame;
@@ -487,6 +623,10 @@ export function analyze(input) {
         goRuntimeFailure = r.id;
       } else if (r.id === 'go-panic') {
         location = goPanicLocation(lines, i);
+        if (location === undefined) continue;
+        goRuntimeFailure = r.id;
+      } else if (r.id === 'go-race') {
+        location = goRaceLocation(lines, i);
         if (location === undefined) continue;
         goRuntimeFailure = r.id;
       } else if (r.id === 'rust-compiler') {
@@ -508,7 +648,22 @@ export function analyze(input) {
         // Vite names only the importing file, with no line to point at.
         else if (/\[vite\]: Rollup failed to resolve import\b/.test(line)) location = null;
         else if (webpack) location = {file: webpack[1], line: Number(webpack[2]), column: Number(webpack[3]) + 1};
+        else if (nodeError.test(line)) location = nodeStackLocation(lines, i);
         if (viteRepeat && findings.has(findingKey({id: r.id, location}))) continue;
+      } else if (r.id === 'node-require-esm') {
+        location = nodeStackLocation(lines, i);
+      } else if (r.id === 'node-unhandled-rejection') {
+        if (explained) continue;
+        if (match[1] && !/^(?:node:)?internal\/process\/promises(?:\.js)?$/.test(nodeCrashHeader(lines, i)?.source)) continue;
+        // Node.js 14 and older print a second warning without a stack for the same rejection.
+        if (/Warning: Unhandled promise rejection\. /.test(line) && [...findings.values()].some(f => f.id === r.id)) continue;
+        location = nodeStackLocation(lines, i);
+      } else if (r.id === 'node-exception') {
+        const header = nodeCrashHeader(lines, i);
+        if (!header || explained) continue;
+        // The stack of a syntax error starts at the file that loads the broken one.
+        location = (match[1] === 'SyntaxError' && header.file ? null : nodeStackLocation(lines, i)) ??
+          (header.file && {file: header.file, line: header.line, column: header.column});
       } else if (r.id === 'esbuild-error') {
         location = match[1] ? {file: match[1], line: Number(match[2]), column: Number(match[3]) + 1} : esbuildFrame(lines, i);
         if (viteRepeat && findings.has(findingKey({id: r.id, location}))) continue;
@@ -530,6 +685,10 @@ export function analyze(input) {
         // Only kubectl's own parse error has a line in the reported file.
         const parse = kubectlParse.exec(line);
         location = parse ? {file: parse[1], line: Number(parse[2])} : null;
+      } else if (r.id === 'python-key' || r.id === 'python-syntax' || (r.id === 'python-import' && !/cannot import name/i.test(line))) {
+        // Without a frame the line can be a caught exception or another language's error.
+        if (!pythonLocation) continue;
+        location = pythonLocation;
       } else if (r.id === 'pytest-failure') {
         // The header spells "file::Class::test" as "Class.test".
         const name = match[2].replace(/::/g, '.');
@@ -544,6 +703,10 @@ export function analyze(input) {
         jsTestBlock = true;
       } else if (r.id === 'test-failure') {
         if (pytestFailed.test(line)) continue;
+        if (line.startsWith('AssertionError')) location = pythonLocation ?? location;
+        // unittest counts the failures it already printed with their tracebacks.
+        if (/^FAILED \((?:failures|errors)=\d/.test(line) &&
+            [...findings.values()].some(f => f.location && (f.id === 'test-failure' || f.id.startsWith('python-')))) continue;
         // Jest and Vitest failures are reported per test, with a location.
         if (jsTestBlock || (/^FAIL\s/.test(line) && jestFileHasBlocks(lines, i))) continue;
         if (/\bTests:\s+\d+ failed/.test(line) && [...findings.values()].some(f => f.id === 'js-test-failure')) continue;
@@ -563,11 +726,14 @@ export function analyze(input) {
       }
       const detail = r.id === 'docker-build' ? dockerBuildDetails(line, r)
         : r.id === 'typescript' ? typescriptDetails(line, r)
+        : r.id === 'python-import' ? pythonImportDetails(line, r)
         : r.id === 'rust-compiler' ? rustDetails(lines, i, match[1] || match[5], r)
         : r.id === 'dotnet-compiler' ? {...r, title: `C# compiler error ${match[4]}`}
         : r.id === 'js-test-failure' ? jsTestDetails(line, !line.includes('●'), r)
+        : r.id === 'node-exception' ? nodeExceptionDetails(match[1], r)
         : r.id === 'jvm-compiler' && kotlinError.test(line) ? {...r, title: 'Kotlin compilation failed'}
         : r.id === 'jvm-build-failed' ? {...r, title: line.startsWith('FAILURE') ? 'Gradle build failed' : 'Maven build failed'} : r;
+      explained = true;
       // GCC and Clang report the same missing include from different translation units.
       const header = cpp && cpp[4].match(/^(?:'([^']+)' file not found|(.+): No such file or directory)$/);
       const key = header ? JSON.stringify([r.id, 'include', header[1] || header[2]]) : findingKey({id:r.id, location, title:detail.title});

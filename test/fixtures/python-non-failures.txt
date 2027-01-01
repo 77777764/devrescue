@@ -1,0 +1,15 @@
+INFO retrying after KeyError: 'region'
+KeyError: 'region'
+ImportError: optional speedups are not installed, using the pure Python version
+ImportError while importing plugin list, continuing
+SyntaxError: Unexpected token '}', "{"a":}" is not valid JSON
+    at JSON.parse (<anonymous>)
+KeyErrors: 0
+Linting File "shop/export.py", line 8
+
+KeyError: 'region'
+E   KeyError: 'region'
+E   SyntaxError: invalid syntax
+Ran 2 tests in 0.001s
+
+OK
