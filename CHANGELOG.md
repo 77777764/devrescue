@@ -4,6 +4,7 @@
 
 - The Workbench log box accepts a dropped `.log`, `.txt` or text file, read with the same UTF-8 and 2 MiB checks as Upload, and highlights while a file is dragged over it (#15).
 - Add `analyze --format junit` to export grouped findings as dependency-free JUnit XML with escaped attributes, stripped control characters and redacted failure details (#33).
+- Report Node.js crashes: uncaught errors, syntax errors, `ERR_REQUIRE_ESM` and unhandled promise rejections, at the first application line of the stack. A missing module is now linked to its `require()` call, and an error code that Node.js prints again below the message is counted once (#67).
 - Report each Jest (`● suite › test`) and Vitest (` FAIL  file > test`) failure, and each test file that failed to run, at the first application frame of its block. Jest's `Summary of all failing tests` repeat is not counted again, and the generic test finding is not added for lines these findings cover (#24).
 - Report Maven, javac and Kotlin compiler errors at their file and line without counting Maven's `Failed to execute goal` repeat, group Gradle and Maven dependency resolution failures, and use Gradle's `FAILURE` or Maven's `BUILD FAILURE` as a lead only when nothing more specific matched (#25).
 - Report Helm template errors from `helm template`, `install`, `upgrade` and `lint` at the template file and line, and Kubernetes manifest validation and YAML errors from `kubectl` and `helm lint`, located only where the line belongs to the reported file (#31).

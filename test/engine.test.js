@@ -175,6 +175,7 @@ test('all supported rule families have executable fixtures',()=>{
  samples.push('  ● cart › adds items');
  samples.push('Main.java:3: error: cannot find symbol', '   > Could not find com.example:lib:1.0.', 'FAILURE: Build failed with an exception.');
  samples.push('Error: template: shop/templates/a.yaml:3:9: executing "x"', 'error: error validating "a.yaml": error validating data: x');
+ samples.push('Error [ERR_REQUIRE_ESM]: require() of ES Module x not supported.', 'UnhandledPromiseRejection: This error originated in a promise', '/app/a.js:1\nthrow error;\n^\n\nTypeError: x');
  assert.equal(samples.length,rules.length);samples.forEach((s,i)=>assert.ok(analyze(s).findings.some(f=>f.id===rules[i].id),rules[i].id));
 });
 test('unknown logs are not claimed healthy and oversized logs fail',()=>{
@@ -455,6 +456,54 @@ test('Passing Go tests, ordinary messages and other stack formats are not Go fai
   assert.deepEqual(analyze(log).findings.map(f => f.id), ['rust-panic']);
   const nextPackage = analyze(log + '--- FAIL: TestOK (0.00s)');
   assert.equal(nextPackage.findings.find(f => f.id === 'go-test').location, null);
+});
+
+test('Node.js crashes are reported once, at the first application line', () => {
+  const report = analyze(readFileSync(resolve('test/fixtures/node-crashes.txt'), 'utf8'));
+  const app = '/home/runner/work/app/src/';
+  assert.deepEqual(report.findings.map(f => [f.id, f.title, f.location, f.logLine, f.occurrences]), [
+    ['node-exception', 'Uncaught TypeError', {file:app+'type.js', line:2, column:20}, 6, 1],
+    // The error comes from a dependency, and the application called it.
+    ['node-exception', 'Uncaught TypeError', {file:app+'library.js', line:3, column:5}, 24, 1],
+    // The stack of a syntax error does not contain the broken file.
+    ['node-exception', 'JavaScript syntax error', {file:app+'syntax.mjs', line:2, column:14}, 42, 1],
+    ['js-module', 'Module cannot be resolved', {file:app+'missing.js', line:2, column:1}, 61, 1],
+    ['js-module', 'Module cannot be resolved', null, 87, 1],
+    ['node-require-esm', 'ES module loaded with require()', {file:app+'esm.js', line:1, column:15}, 109, 1],
+    ['node-unhandled-rejection', 'Promise rejected without a handler', null, 122, 1],
+    ['node-unhandled-rejection', 'Promise rejected without a handler', {file:app+'job list.mjs', line:9, column:12}, 136, 1],
+    ['node-unhandled-rejection', 'Promise rejected without a handler', {file:app+'legacy.js', line:2, column:9}, 143, 1],
+    // A more specific rule explains this one.
+    ['port', 'Port is already occupied', null, 154, 1],
+  ]);
+  assert.ok(report.findings[2].steps.includes('node --check <file>'));
+  assert.ok(report.findings.filter(f => f.id.startsWith('node-')).every(f => f.category === 'runtime'));
+});
+
+test('handled errors, documentation and other caret output are not Node.js crashes', () => {
+  assert.deepEqual(analyze(readFileSync(resolve('test/fixtures/node-non-crashes.txt'), 'utf8')).findings, []);
+});
+
+test('Node.js crash names and messages stay out of the report, and Windows paths are found', () => {
+  const crash = (file, name) => `${file}:3\nthrow error;\n^\n\n${name}: customer 4711 is unknown\nsecond line\n    at find (${file}:3:7)\n    at node:internal/main/run_main_module:33:47\n`;
+  const [finding] = analyze(crash('/app/src/find.js', 'AcmeCustomerError')).findings;
+  assert.equal(finding.title, 'Node.js stopped on an uncaught error');
+  assert.deepEqual(finding.location, {file:'/app/src/find.js', line:3, column:7});
+  assert.doesNotMatch(JSON.stringify(finding), /Acme|4711/);
+  const windows = analyze(crash('C:\\app (1)\\src\\find.js', 'TypeError'));
+  assert.equal(windows.findings[0].location.line, 3);
+  // Two different errors at one place are two findings.
+  assert.equal(analyze(crash('/app/a.js', 'TypeError') + '\n' + crash('/app/a.js', 'RangeError')).findings.length, 2);
+  assert.equal(analyze(crash('/app/a.js', 'TypeError') + '\n' + crash('/app/a.js', 'TypeError')).findings[0].occurrences, 2);
+});
+
+test('an error code that Node.js prints again below its message is counted once', () => {
+  const error = "Error: connect ECONNREFUSED 127.0.0.1:5432\n    at TCPConnectWrap.afterConnect (node:net:1611:16) {\n  errno: -111,\n  code: 'ECONNREFUSED'\n}\n";
+  const once = analyze(error).findings;
+  assert.deepEqual(once.map(f => f.occurrences), once.map(() => 1));
+  assert.deepEqual(analyze(error + '\n' + error).findings.map(f => f.occurrences), once.map(() => 2));
+  // Without the message, the property is all there is.
+  assert.deepEqual(analyze("{\n  code: 'ERR_REQUIRE_ESM'\n}").findings.map(f => f.id), ['node-require-esm']);
 });
 
 test('Verbose subtests associate assertions with their own name across interleaved output', () => {
