@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { analyze, compareLogs, redact, stripAnsi } from "./analyzer";
 import { SAMPLES } from "./samples";
+import { translate } from "./preferences";
 
 // SAMPLES is indexed by display name, and tsconfig sets noUncheckedIndexedAccess,
 // so a raw index yields string | undefined. Keep the fallback in one place.
@@ -48,6 +49,12 @@ describe("analyzer", () => {
     expect(grouped.evidence[1]).toContain("Type 'boolean'");
     expect(ts.find((f) => f.location === "src/api.ts:20:1")?.title).toBe("TypeScript error TS2307");
     expect(ts.find((f) => f.location === "src/other.ts:4:2")?.occurrences).toBe(1);
+  });
+  it("keeps the TypeScript error code when translating titles", () => {
+    expect(translate("TypeScript error TS2322", "pt")).toBe("Erro TypeScript TS2322");
+    expect(translate("TypeScript error TS2307", "en")).toBe("TypeScript error TS2307");
+    expect(translate("TypeScript compile error", "pt")).toBe("Erro de compilação TypeScript");
+    expect(translate("Other title", "pt")).toBe("Other title");
   });
   it("missing module supersedes traceback", () => {
     const i = ids(sample("Python service"));

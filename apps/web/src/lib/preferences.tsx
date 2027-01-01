@@ -13,8 +13,19 @@ export const THEMES = [
 ] as const;
 export type Theme = (typeof THEMES)[number];
 const translations: Record<string, string> = portuguese;
+// Generated finding titles keep the diagnostic code unchanged in every language.
+const dynamicTranslations: [(match: RegExpExecArray) => string, RegExp][] = [
+  [(m) => `Erro TypeScript ${m[1]}`, /^TypeScript error (TS\d+)$/],
+];
 export function translate(text: string, language: Language): string {
-  return language === "pt" ? (translations[text] ?? text) : text;
+  if (language !== "pt") return text;
+  const direct = translations[text];
+  if (direct !== undefined) return direct;
+  for (const [format, pattern] of dynamicTranslations) {
+    const match = pattern.exec(text);
+    if (match) return format(match);
+  }
+  return text;
 }
 const Preferences = createContext({
   language: "en" as Language,
