@@ -175,6 +175,7 @@ test('all supported rule families have executable fixtures',()=>{
  samples.push('  ● cart › adds items');
  samples.push('Main.java:3: error: cannot find symbol', '   > Could not find com.example:lib:1.0.', 'FAILURE: Build failed with an exception.');
  samples.push('Error: template: shop/templates/a.yaml:3:9: executing "x"', 'error: error validating "a.yaml": error validating data: x');
+ samples.push('  File "a.py", line 2, in f\nKeyError: 1', '  File "a.py", line 2\nSyntaxError: invalid syntax');
  assert.equal(samples.length,rules.length);samples.forEach((s,i)=>assert.ok(analyze(s).findings.some(f=>f.id===rules[i].id),rules[i].id));
 });
 test('unknown logs are not claimed healthy and oversized logs fail',()=>{
@@ -636,6 +637,83 @@ test('passing, xfailed and xpassed pytest runs report nothing', () => {
   assert.deepEqual(analyze('E   AssertionError: not in a summary\ntests/test_math.py:7: AssertionError').findings, []);
 });
 
+
+test('Python tracebacks, single and chained, are located at the deepest project frame', () => {
+  const log = readFileSync(resolve('test/fixtures/python-failures.txt'), 'utf8');
+  const report = analyze(log);
+  assert.deepEqual(report.findings.map(f => [f.id, f.title, f.location, f.occurrences]), [
+    ['python-key', 'Python key lookup failed', {file:'shop/settings.py', line:30}, 1],
+    ['python-key', 'Python key lookup failed', {file:'shop/export.py', line:8}, 2],
+    ['python-import', 'Python import is incompatible', {file:'shop/export.py', line:10}, 1],
+    ['python-import', 'Python import failed', {file:'shop/report.py', line:17}, 1],
+    ['python-syntax', 'Python syntax error', {file:'shop/broken.py', line:4}, 1],
+    ['python-module', 'Python module is unavailable', {file:'shop/plugins.py', line:9}, 1],
+    ['test-failure', 'Test assertion failed', {file:'tests/test_cart.py', line:14}, 1],
+    ['test-failure', 'Test assertion failed', {file:'tests/test_cart.py', line:19}, 1],
+  ]);
+  for (const f of report.findings) {
+    assert.match(log.split('\n')[f.logLine-1], /^\w+Error: /);
+    assert.equal(f.automaticFix, false);
+    assert.ok(f.steps.length);
+  }
+  const output = cli(['analyze','-','--format','sarif','--fail-on-findings'], log);
+  assert.equal(output.status, 1);
+  assert.doesNotMatch(output.stdout + JSON.stringify(report) + markdown(report),
+    /SHOP_ZONE|parquet|xlsx|fallback_writer|no usable writer|never closed|shop_extras|test_sum|20 != 30/);
+});
+
+test('Python frames in installed packages and the standard library are used only without a project frame', () => {
+  const trace = (...files) => analyze(['Traceback (most recent call last):',
+    ...files.map((file, i) => `  File "${file}", line ${i+1}, in f`), "KeyError: 'x'"].join('\n')).findings[0].location;
+  for (const library of [
+    '/usr/lib/python3.12/json/decoder.py', '/usr/lib/python3/dist-packages/yaml/__init__.py', '/opt/py/lib/python3.13t/enum.py',
+    '.venv/lib/python3.12/site-packages/click/core.py', '.venv\\Lib\\site-packages\\click\\core.py',
+    'C:\\hostedtoolcache\\windows\\Python\\3.12.7\\x64\\Lib\\json\\decoder.py', 'C:\\Python312\\Lib\\enum.py', '<frozen runpy>',
+  ]) {
+    assert.deepEqual(trace('app/main.py', library), {file:'app/main.py', line:1}, library);
+    assert.equal(trace(library, 'app/main.py', library).line, 2, library);
+    assert.equal(trace(library, library).line, 2, library);
+  }
+  for (const project of ['lib/python_tools/run.py', 'src/Lib/run.py', 'python/Lib/run.py', 'site-packages.py'])
+    assert.deepEqual(trace('app/main.py', project), {file:project, line:2}, project);
+});
+
+test('a new traceback does not reuse a frame of the one before it', () => {
+  const log = [
+    'Traceback (most recent call last):', '  File "app/first.py", line 3, in <module>', "KeyError: 'x'",
+    'ERROR Traceback (most recent call last):', '  File "/usr/lib/python3.12/runpy.py", line 88, in _run_code', "KeyError: 'y'",
+  ].join('\n');
+  assert.deepEqual(analyze(log).findings.map(f => f.location), [
+    {file:'app/first.py', line:3}, {file:'/usr/lib/python3.12/runpy.py', line:88},
+  ]);
+});
+
+test('a syntax error during pytest collection is located in the file that failed to parse', () => {
+  const log = [
+    '==================================== ERRORS ====================================',
+    '____________________ ERROR collecting tests/test_cart.py _____________________',
+    'tests/test_cart.py:1: in <module>',
+    '    import shop.broken',
+    'E     File "shop/broken.py", line 4',
+    'E       def run(',
+    'E              ^',
+    "E   SyntaxError: '(' was never closed",
+    '=========================== short test summary info ============================',
+    'ERROR tests/test_cart.py',
+  ].join('\n');
+  assert.deepEqual(analyze(log).findings.map(f => [f.id, f.location]), [['python-syntax', {file:'shop/broken.py', line:4}]]);
+});
+
+test('Python exception names without a traceback report nothing', () => {
+  const report = analyze(readFileSync(resolve('test/fixtures/python-non-failures.txt'), 'utf8'));
+  assert.equal(report.recognized, false);
+  assert.deepEqual(report.findings, []);
+});
+
+test('unittest keeps its failure count when no traceback was recognized', () => {
+  const log = 'Traceback (most recent call last):\n  File "tests/test_cart.py", line 9, in test_total\nValueError: x\n\nFAILED (errors=1)';
+  assert.deepEqual(analyze(log).findings.map(f => [f.id, f.location]), [['test-failure', null]]);
+});
 
 test('pytest matches repeated test names by module, regardless of summary order', () => {
   const log = [

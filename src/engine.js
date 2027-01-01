@@ -81,6 +81,7 @@ const goTest = /^[ \t]*--- FAIL: ((?:Test|Example|Benchmark|Fuzz)(?![a-z])\S*)(?
 const pytestFailed = /^FAILED\s+((?:[A-Za-z]:)?[^\s:][^:]*\.py)::(.+?)(?: - .*)?$/;
 const pytestHeader = /^_{3,} (\S(?:.*\S)?) _{3,}$/;
 const pytestFrame = /^((?:[A-Za-z]:)?[^\s:][^:]*\.py):([1-9]\d{0,8}): ?(?:in \S+|[A-Za-z_][\w.]*)?[ \t]*$/;
+const pythonFrame = /File "([^"]+)", line (\d{1,9})\b/;
 const goFrame = /^[ \t]+((?:[A-Za-z]:)?[^\s:][^:]*\.go):([1-9]\d{0,8})(?: \+0x[\da-f]+)?$/;
 const typescriptError = /error (TS\d{1,5}):/;
 // Jest prints a "● suite › test" block per failure; Vitest prints " FAIL  file > suite > test"
@@ -142,7 +143,7 @@ export const rules = [
   rule('npm-script', /Missing script:/i, 'Requested npm script is absent', 'The requested script is not defined in this package.', ['npm run', 'Check the working directory and define or select the intended script.'], 'dependencies'),
   rule('js-module', /Cannot find module|ERR_MODULE_NOT_FOUND|Module not found.{0,512}(?:resolve|find)|\[vite\]: Rollup failed to resolve import\b|^\s*(?:✘|X) \[ERROR\] Could not resolve\b/i, 'Module cannot be resolved', 'A dependency, path, filename case or build output may be missing.', ['Check the exact import and filename case.', 'Restore dependencies using the committed lockfile and correct package manager.'], 'dependencies'),
   rule('python-module', /ModuleNotFoundError: No module named/i, 'Python module is unavailable', 'The active interpreter cannot import this module. Import names can differ from distribution names.', ['python -m pip --version', 'Activate the project virtual environment, then install its declared requirements.'], 'dependencies'),
-  rule('python-import', /ImportError: cannot import name/i, 'Python import is incompatible', 'Possible circular import, renamed symbol or incompatible installed version.', ['Inspect the importing file and installed version.', 'Compare declared requirements with the environment.'], 'dependencies'),
+  rule('python-import', /ImportError: cannot import name|^ImportError(?::|$)/i, 'Python import is incompatible', 'Possible circular import, renamed symbol or incompatible installed version.', ['Inspect the importing file and installed version.', 'Compare declared requirements with the environment.'], 'dependencies'),
   rule('typescript', typescriptError, 'TypeScript compilation failed', 'The compiler diagnostic identifies the constraint that failed.', ['npx tsc --noEmit', 'Use the diagnostic and source location to update the type or implementation; rerun tests.'], 'build'),
   rule('port', /EADDRINUSE|address already in use/i, 'Port is already occupied', 'Another process is listening on the requested address.', ['Find the port owner using your OS process tools.', 'Stop the known process or choose an unused port; do not kill arbitrary processes.']),
   rule('disk', /ENOSPC|no space left on device/i, 'Disk space or watcher limit exhausted', 'ENOSPC can mean disk capacity, inodes, or a file watcher quota.', ['df -h', 'df -i', 'Check watcher limits and generated files before deleting anything.']),
@@ -175,6 +176,8 @@ export const rules = [
   rule('jvm-build-failed', jvmBuildFailed, 'Java build failed', 'The build tool reported a failure without a compiler or dependency error that DevRescue recognizes.', ['Read the "What went wrong" section (Gradle) or the first [ERROR] lines (Maven) above this line.', 'Rerun with --stacktrace (Gradle) or -e (Maven) to see the full cause.'], 'build'),
   rule('helm-template', helmTemplate, 'Helm template failed to render', 'A Helm template could not be rendered at the reported location, often because a value it reads is missing or has another type.', ['helm template <chart> --debug', 'Check the value the template reads at the reported line; set it in values.yaml, or guard it with default or required.'], 'infrastructure'),
   rule('kubernetes-manifest', kubernetesManifest, 'Kubernetes manifest is invalid', 'kubectl or Helm rejected a manifest that does not parse as YAML or does not match the API schema.', ['kubectl apply --dry-run=server -f <manifest>', 'Compare the reported field with the API schema, for example kubectl explain deployment.spec.template.spec.containers.'], 'infrastructure'),
+  rule('python-key', /^KeyError(?::|$)/, 'Python key lookup failed', 'A lookup used a key that the mapping does not have. The linked line is the last project frame of the traceback.', ['Inspect the mapping at the linked line and where its keys are set.', 'For os.environ, check that the variable is set where the command runs.'], 'runtime'),
+  rule('python-syntax', /^(?:E +)?SyntaxError(?::|$)/, 'Python syntax error', 'The interpreter could not parse the code. The mistake can be just before the linked line, or the syntax may need a newer Python version.', ['python --version', 'python -m py_compile path/to/file.py'], 'build'),
 ];
 const omittedPath = '[path omitted]';
 const privateKeys = new WeakMap();
@@ -283,6 +286,25 @@ function jestFileHasBlocks(lines, i) {
     if (/^(?:FAIL|PASS)\s|^Test Suites:/.test(lines[j])) return false;
   }
   return false;
+}
+// Installed packages, the standard library and frames without a source file,
+// such as "<frozen importlib._bootstrap>", are not project code.
+function isPythonLibrary(file) {
+  if (file.startsWith('<')) return true;
+  const dirs = file.split(/[\\/]/).slice(0, -1);
+  if (dirs.some((dir, i) => /^(?:site|dist)-packages$/.test(dir) ||
+      (/^lib(?:64)?$/.test(dir) && /^python\d[\d.]*t?$/.test(dirs[i+1])))) return true;
+  // Windows keeps the standard library in C:\...\Python312\Lib.
+  const python = /^[A-Za-z]:$/.test(dirs[0]) ? dirs.findIndex(dir => /^Python[\d.]*$/.test(dir)) : -1;
+  return python !== -1 && dirs.includes('Lib', python);
+}
+function pythonImportDetails(line, base) {
+  if (/cannot import name/i.test(line)) return base;
+  return {
+    title: 'Python import failed',
+    cause: 'The module was found, but loading it failed, for example on a relative import outside a package or a missing shared library.',
+    steps: ['Run the code as a module from the project root, for example python -m package.module, if it uses relative imports.', ...base.steps],
+  };
 }
 function goTestLocation(line) {
   const m = /^[ \t]+((?:[A-Za-z]:)?[^\s:][^:\t]*\.go):([1-9]\d{0,8}):(?:\s|$)/.exec(line);
@@ -443,9 +465,11 @@ export function analyze(input) {
         pytestSection.location = {file: frame[1], line: Number(frame[2])};
       }
     }
-    const py = line.match(/File "([^"]+)", line (\d{1,9})\b/);
-    if (py) pythonLocation = {file: py[1], line: Number(py[2])};
-    if (!line.trim()) pythonLocation = null;
+    // Keep the deepest project frame, or the deepest frame when all are library code.
+    const py = pythonFrame.exec(line);
+    if (py && (!pythonLocation || isPythonLibrary(pythonLocation.file) || !isPythonLibrary(py[1])))
+      pythonLocation = {file: py[1], line: Number(py[2])};
+    if (!line.trim() || line.endsWith('Traceback (most recent call last):')) pythonLocation = null;
     const loc = line.match(/(?:^|\s)([^\s():]+\.[A-Za-z0-9]+)(?:\((\d{1,9}),(\d{1,9})\)|:(\d{1,9})\b(?::(\d{1,9})\b)?)/);
     for (const r of rules) {
       const match = r.pattern.exec(line);
@@ -530,6 +554,10 @@ export function analyze(input) {
         // Only kubectl's own parse error has a line in the reported file.
         const parse = kubectlParse.exec(line);
         location = parse ? {file: parse[1], line: Number(parse[2])} : null;
+      } else if (r.id === 'python-key' || r.id === 'python-syntax' || (r.id === 'python-import' && !/cannot import name/i.test(line))) {
+        // Without a frame the line can be a caught exception or another language's error.
+        if (!pythonLocation) continue;
+        location = pythonLocation;
       } else if (r.id === 'pytest-failure') {
         // The header spells "file::Class::test" as "Class.test".
         const name = match[2].replace(/::/g, '.');
@@ -544,6 +572,10 @@ export function analyze(input) {
         jsTestBlock = true;
       } else if (r.id === 'test-failure') {
         if (pytestFailed.test(line)) continue;
+        if (line.startsWith('AssertionError')) location = pythonLocation ?? location;
+        // unittest counts the failures it already printed with their tracebacks.
+        if (/^FAILED \((?:failures|errors)=\d/.test(line) &&
+            [...findings.values()].some(f => f.location && (f.id === 'test-failure' || f.id.startsWith('python-')))) continue;
         // Jest and Vitest failures are reported per test, with a location.
         if (jsTestBlock || (/^FAIL\s/.test(line) && jestFileHasBlocks(lines, i))) continue;
         if (/\bTests:\s+\d+ failed/.test(line) && [...findings.values()].some(f => f.id === 'js-test-failure')) continue;
@@ -563,6 +595,7 @@ export function analyze(input) {
       }
       const detail = r.id === 'docker-build' ? dockerBuildDetails(line, r)
         : r.id === 'typescript' ? typescriptDetails(line, r)
+        : r.id === 'python-import' ? pythonImportDetails(line, r)
         : r.id === 'rust-compiler' ? rustDetails(lines, i, match[1] || match[5], r)
         : r.id === 'dotnet-compiler' ? {...r, title: `C# compiler error ${match[4]}`}
         : r.id === 'js-test-failure' ? jsTestDetails(line, !line.includes('●'), r)

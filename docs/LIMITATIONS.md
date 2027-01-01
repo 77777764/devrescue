@@ -2,7 +2,7 @@
 
 DevRescue is a deterministic troubleshooting toolkit. Signatures provide evidence and suggestions, not causal certainty, calibrated probability, or a guaranteed repair.
 
-- Logs are bounded to 2 MiB. A traceback may point into a dependency. Comparisons can treat shifted line numbers as new findings.
+- Logs are bounded to 2 MiB. A Python traceback is located at its deepest project frame and points into a dependency only when it has no other frame. Comparisons can treat shifted line numbers as new findings.
 - Redaction cannot recognize every secret or personal identifier. Review output before sharing or explicitly syncing it. No automatic log upload, model request or command execution occurs.
 - Optional history stays in page memory. Clear also resets the checklist and history. Older browser storage, downloaded reports and server copies are separate. Remove any legacy data via browser settings.
 - The native hosted interface uses the account API for access, direct GitHub identity, trial and sponsor checks. The API must be configured separately from Pages. The MIT source and dependency-free root CLI remain usable locally without a hosted account.
