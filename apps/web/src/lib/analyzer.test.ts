@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { analyze, compareLogs, redact, stripAnsi } from "./analyzer";
+import { analyze, compareLogs, redact, stripAnsi, toJSON } from "./analyzer";
 import { SAMPLES } from "./samples";
 import { translate } from "./preferences";
 
@@ -49,6 +49,11 @@ describe("analyzer", () => {
     expect(grouped.evidence[1]).toContain("Type 'boolean'");
     expect(ts.find((f) => f.location === "src/api.ts:20:1")?.title).toBe("TypeScript error TS2307");
     expect(ts.find((f) => f.location === "src/other.ts:4:2")?.occurrences).toBe(1);
+  });
+  it("does not export an arbitrary numeric string as a compiler code", () => {
+    const code = "TS" + "7".repeat(256);
+    const result = analyze(`app.ts(1,1): error ${code}: fixture`);
+    expect(toJSON(result)).not.toContain(code);
   });
   it("keeps the TypeScript error code when translating titles", () => {
     expect(translate("TypeScript error TS2322", "pt")).toBe("Erro TypeScript TS2322");
