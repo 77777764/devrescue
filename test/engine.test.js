@@ -1131,3 +1131,45 @@ test('distinct TypeScript codes on one line keep separate counts and hints', () 
   ]);
   assert.deepEqual(compare(analyze(assignment), after).added.map(f => f.title), ['TypeScript error TS2339']);
 });
+
+test('Docker build summaries distinguish missing inputs and storage exhaustion', () => {
+  const cases = [
+    ['ERROR: failed to solve: failed to compute cache key: failed to calculate checksum of ref demo: "/package.json": not found', /source.*missing/i, /build context|dockerignore/i],
+    ['COPY failed: file not found in build context or excluded by .dockerignore: stat package.json: file does not exist', /source.*missing/i, /build context|dockerignore/i],
+    ['ERROR: failed to solve: failed to copy files: write /tmp/demo: no space left on device', /storage/i, /disk|storage/i],
+    ['#8 ERROR: failed to write layer: no space left on device', /storage/i, /disk|storage/i],
+    ['failed to solve: rpc error: code = Unknown desc = failed to read dockerfile', /Docker build stage failed/i, /stage|Dockerfile/i],
+    ["The command '/bin/sh -c make' returned a non-zero code: 2", /Docker build stage failed/i, /stage|Dockerfile/i],
+  ];
+  for (const [line, title, steps] of cases) {
+    const report = analyze('Unrelated progress\n' + line);
+    const finding = report.findings.find(f => f.id === 'docker-build');
+    assert.ok(finding, line);
+    assert.match(finding.title, title);
+    assert.match(finding.steps.join(' '), steps);
+    assert.equal(finding.logLine, 2);
+    assert.equal(finding.automaticFix, false);
+    assert.ok(!JSON.stringify(report).includes('/tmp/demo'));
+  }
+  const stage = analyze('ERROR [builder 2/4] COPY package.json .\nERROR: failed to solve: failed to calculate checksum of ref demo: "/package.json": not found');
+  const findings = stage.findings.filter(f => f.id === 'docker-build');
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].occurrences, 2);
+  assert.match(findings[0].title, /source.*missing/i);
+  assert.equal(findings[0].logLine, 1);
+});
+
+test('Docker build diagnostics do not treat a non-Docker error or normal instruction as a failed build', () => {
+  for (const line of [
+    'solver: failed to solve the equation',
+    '#7 [builder 2/4] RUN echo "failed to solve: demo"',
+    '#8 [builder 3/4] COPY package.json .',
+    'write /tmp/demo: no space left on device',
+    'process exited with exit code 137',
+    'COPY completed: file not found in optional manifest was ignored',
+  ]) assert.ok(!analyze(line).findings.some(f => f.id === 'docker-build'), line);
+  const killed = analyze('ERROR: failed to solve: process "/bin/sh -c make" did not complete successfully: exit code: 137').findings.find(f => f.id === 'docker-build');
+  assert.match(killed.title, /killed.*exit 137/i);
+  assert.doesNotMatch(killed.title, /OOM/i);
+  assert.match(killed.cause, /may|possible|commonly/i);
+});

@@ -150,7 +150,7 @@ export const rules = [
   rule('permission', /EACCES|permission denied/i, 'Access was denied', 'The process lacks access to a path or socket.', ['Check the reported path, owner and current user.', 'Fix the specific permission; avoid sudo installs and chmod 777.']),
   rule('docker', /Cannot connect to the Docker daemon|docker daemon is not running/i, 'Docker daemon is unavailable', 'Docker is stopped or the configured context/socket is wrong.', ['docker context show', 'docker info', 'Start Docker and check the selected context.'], 'containers'),
   rule('docker-platform', /no matching manifest for|exec format error/i, 'Container architecture mismatch', 'The image or executable may target another OS/CPU.', ['docker version', 'Inspect image architecture and build for the target platform.'], 'containers'),
-  rule('docker-build', /\bERROR\s+\[[^\]\r\n]{1,120}\]\s+(?:RUN|COPY|ADD)\b|executor failed running\b|process\s+"[^"\r\n]{1,512}"\s+did not complete successfully:\s+exit code:\s*[1-9]\d*|The command '.{1,512}' returned a non-zero code:\s*[1-9]\d*/i, 'Docker build stage failed', 'A Dockerfile build stage exited non-zero (exit 1 = command error, 127 = command not found in base image, 137 = OOM killed).', ['docker build --progress=plain --target <stage> .', 'Review the failing Dockerfile stage, base image tools, and preceding build output before rebuilding.'], 'containers'),
+  rule('docker-build', /\bERROR\s+\[[^\]\r\n]{1,120}\]\s+(?:RUN|COPY|ADD)\b|executor failed running\b|process\s+"[^"\r\n]{1,512}"\s+did not complete successfully:\s+exit code:\s*[1-9]\d*|The command '.{1,512}' returned a non-zero code:\s*[1-9]\d*|^(?:#\d+\s+)?(?:ERROR:\s*)?failed to solve(?: with frontend [^:\r\n]{1,120})?:\s+\S|^COPY failed:\s+(?:file not found|.+(?:no such file or directory|file does not exist))|^#\d+\s+ERROR:\s+.*no space left on device/i, 'Docker build stage failed', 'Docker reported a failed build step or solve. Review the failing instruction and preceding output; a non-zero exit alone does not establish its cause.', ['docker build --progress=plain --target <stage> .', 'Review the failing Dockerfile stage, base image tools, and preceding build output before rebuilding.'], 'containers'),
   rule('db-auth', /password authentication failed|SQLSTATE\W*28P01/i, 'Database authentication failed', 'The server rejected the database identity.', ['Check server-side secret configuration and username.', 'Never put database credentials in browser code or logs.'], 'database'),
   rule('db-migration', /relation .{1,512} does not exist|SQLSTATE\W*42P01|P3009|P3018/i, 'Schema or migration state mismatch', 'The connected database may lack a required relation or have a failed migration.', ['Check the target database and migration status.', 'Back up data and review pending migrations before applying them.'], 'database'),
   rule('db-connect', /ECONNREFUSED.{0,512}5432|could not connect to server|remaining connection slots|too many clients/i, 'Database connection unavailable', 'Check database reachability, firewall, pool limits and server state.', ['Verify the server and TLS settings from the backend host.', 'Inspect pool usage and network rules without opening public access.'], 'database'),
@@ -202,6 +202,20 @@ function comparisonKey(finding) {
   return key;
 }
 function dockerBuildDetails(line, base) {
+  if (/no space left on device/i.test(line)) {
+    return {
+      title: 'Docker build storage exhausted',
+      cause: 'The build failed while writing data. Docker storage, the build cache, filesystem space or inodes may be exhausted.',
+      steps: ['Inspect Docker storage with docker system df and check available disk space and inodes on the builder.', 'Review what is consuming space before deleting or pruning anything.'],
+    };
+  }
+  if (/^COPY failed:.*(?:file not found|no such file or directory|file does not exist)|failed to (?:calculate checksum|compute cache key).*?(?:not found|no such file or directory)/i.test(line)) {
+    return {
+      title: 'Docker build source missing',
+      cause: 'Docker could not find an input referenced by its build context or COPY instruction.',
+      steps: ['Verify the selected build context, COPY source path and filename case.', 'Check whether .dockerignore excludes the required file; review the reported instruction before rebuilding.'],
+    };
+  }
   if (/(?:exit|non-zero) code:?\s*127\b/i.test(line)) {
     return {
       title: 'Docker build command not found (exit 127)',
@@ -214,8 +228,8 @@ function dockerBuildDetails(line, base) {
   }
   if (/(?:exit|non-zero) code:?\s*137\b/i.test(line)) {
     return {
-      title: 'Docker build stage killed by OOM (exit 137)',
-      cause: 'A Dockerfile stage exited with code 137 (SIGKILL), commonly because the build step exceeded the container or runner memory limit.',
+      title: 'Docker build stage killed (exit 137)',
+      cause: 'A Dockerfile stage exited with code 137 (SIGKILL). Memory pressure is a common possibility, but a manual kill or other runner termination may also explain it.',
       steps: [
         'docker build --progress=plain --target <stage> .',
         'Inspect Docker daemon or CI runner memory limits and reduce parallel compiler/bundler jobs before raising memory.',
